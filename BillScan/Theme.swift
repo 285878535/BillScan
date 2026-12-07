@@ -83,18 +83,19 @@ struct PrimaryButton: View {
 struct SearchBar: View {
     @Binding var text: String
     var placeholder: String = "搜索..."
-    
+
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .foregroundColor(.gray)
+                .foregroundColor(AppTheme.textSecondary)
+                .font(.system(size: 15, weight: .medium))
+            TextField("", text: $text, prompt: Text(placeholder).foregroundColor(AppTheme.textSecondary))
                 .font(.system(size: 16))
-            TextField(placeholder, text: $text)
-                .font(.system(size: 16))
+                .foregroundColor(AppTheme.textPrimary)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        .background(AppTheme.bgSecondary)
+        .padding(.horizontal, 12)
+        .padding(.vertical, 10)
+        .background(AppTheme.bgPrimary)
         .cornerRadius(12)
     }
 }
@@ -108,52 +109,38 @@ struct CategoryItem: Identifiable, Hashable {
 struct CategoryPicker: View {
     let categories: [CategoryItem]
     @Binding var selected: String?
-    
+
     var body: some View {
         ScrollView(.horizontal, showsIndicators: false) {
             HStack(spacing: 8) {
-                // 全部
-                Button(action: { selected = nil }) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "square.grid.2x2.fill")
-                            .font(.system(size: 12))
-                        Text("全部")
-                            .font(.system(size: 14, weight: .medium))
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .background(selected == nil ? AppTheme.brandPrimary : AppTheme.bgPrimary)
-                    .foregroundColor(selected == nil ? .white : AppTheme.textPrimary)
-                    .cornerRadius(999)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 999)
-                            .stroke(selected == nil ? Color.clear : AppTheme.divider, lineWidth: 1)
-                    )
+                chip(title: "全部", icon: "square.grid.2x2.fill", isSelected: selected == nil) {
+                    selected = nil
                 }
-                
                 ForEach(categories) { cat in
-                    Button(action: { selected = cat.name }) {
-                        HStack(spacing: 6) {
-                            if let icon = cat.iconName {
-                                Image(systemName: icon)
-                                    .font(.system(size: 12))
-                            }
-                            Text(cat.name)
-                                .font(.system(size: 14, weight: .medium))
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 8)
-                        .background(selected == cat.name ? AppTheme.brandPrimary : AppTheme.bgPrimary)
-                        .foregroundColor(selected == cat.name ? .white : AppTheme.textPrimary)
-                        .cornerRadius(999)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 999)
-                                .stroke(selected == cat.name ? Color.clear : AppTheme.divider, lineWidth: 1)
-                        )
+                    chip(title: cat.name, icon: cat.iconName, isSelected: selected == cat.name) {
+                        selected = cat.name
                     }
                 }
             }
             .padding(.horizontal, 16)
+        }
+    }
+
+    private func chip(title: String, icon: String?, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 5) {
+                if let icon {
+                    Image(systemName: icon)
+                        .font(.system(size: 11))
+                }
+                Text(title)
+                    .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(isSelected ? AppTheme.brandPrimary : AppTheme.bgPrimary)
+            .foregroundColor(isSelected ? .white : AppTheme.textSecondary)
+            .cornerRadius(999)
         }
     }
 }

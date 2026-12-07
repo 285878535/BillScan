@@ -13,6 +13,7 @@ struct BillScanApp: App {
         let schema = Schema([
             Receipt.self,
             Category.self,
+            Member.self,
         ])
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
 

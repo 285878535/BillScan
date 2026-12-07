@@ -73,6 +73,30 @@ final class LocalLLMService {
         }
     }
 
+    /// 为票据/医疗单据生成简短摘要，回调在主线程
+    func summarizeReceipt(_ text: String, completion: @escaping (String?) -> Void) {
+        guard canProcessSelectedModel else {
+            completion(nil)
+            return
+        }
+
+        let prompt = """
+        请为下面这张票据/医疗单据生成一段简短的中文摘要（2-4 句话），概括：这是什么票据、涉及谁/哪家机构、关键结论（如主要费用、主要诊断或异常检查项）。不要罗列全部字段，不要编造原文没有的信息，直接输出摘要正文。
+
+        内容：
+        \(text)
+        """
+        sendChat(prompt: prompt, systemPrompt: "你是严谨的票据摘要助手。") { result in
+            DispatchQueue.main.async {
+                if case .success(let content) = result, !content.isEmpty {
+                    completion(content)
+                } else {
+                    completion(nil)
+                }
+            }
+        }
+    }
+
     func testConnection(profile: CloudModelProfile, completion: @escaping (Bool, String) -> Void) {
         guard profile.isComplete else {
             completion(false, "配置不完整")

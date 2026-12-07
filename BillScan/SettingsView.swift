@@ -67,7 +67,13 @@ struct SettingsView: View {
                             NavigationLink(destination: CategoryManagementView()) {
                                 SettingRow(icon: "tag.fill", iconColor: .purple, title: "分类管理")
                             }
-                            
+
+                            Divider().padding(.leading, 56)
+
+                            NavigationLink(destination: MemberManagementView()) {
+                                SettingRow(icon: "person.2.fill", iconColor: .teal, title: "成员管理")
+                            }
+
                             Divider().padding(.leading, 56)
                             
                             NavigationLink(destination: OfflineModelView()) {
@@ -256,6 +262,134 @@ struct CategoryManagementView: View {
         for index in offsets {
             modelContext.delete(categories[index])
         }
+    }
+}
+
+struct MemberManagementView: View {
+    @Query(sort: \Member.createdAt) private var members: [Member]
+    @Environment(\.modelContext) private var modelContext
+    @AppStorage("defaultMemberID") private var defaultMemberID = ""
+    @State private var showAddAlert = false
+    @State private var newName = ""
+    @State private var renamingMember: Member?
+    @State private var renameText = ""
+
+    var body: some View {
+        List {
+            if members.isEmpty {
+                Section {
+                    Text("暂无成员。添加家庭成员后，识别票据时可以按人归档，票夹首页也可以按人查看。")
+                        .font(.system(size: 14))
+                        .foregroundColor(AppTheme.textSecondary)
+                        .listRowBackground(Color.clear)
+                }
+            } else {
+                Section {
+                    ForEach(members) { member in
+                        HStack(spacing: 12) {
+                            Image(systemName: "person.fill")
+                                .foregroundColor(AppTheme.brandPrimary)
+                                .frame(width: 30, height: 30)
+                                .background(AppTheme.brandPrimary.opacity(0.1))
+                                .clipShape(Circle())
+
+                            Text(member.name)
+                                .font(.system(size: 16, weight: .medium))
+                                .foregroundColor(AppTheme.textPrimary)
+
+                            Spacer()
+
+                            if member.id.uuidString == defaultMemberID {
+                                Text("默认")
+                                    .font(.system(size: 12, weight: .medium))
+                                    .foregroundColor(AppTheme.brandPrimary)
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 3)
+                                    .background(AppTheme.brandPrimary.opacity(0.1))
+                                    .clipShape(Capsule())
+                            }
+                        }
+                        .padding(.vertical, 4)
+                        .contentShape(Rectangle())
+                        .onTapGesture {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            toggleDefault(member)
+                        }
+                        .contextMenu {
+                            Button {
+                                renameText = member.name
+                                renamingMember = member
+                            } label: {
+                                Label("重命名", systemImage: "pencil")
+                            }
+                        }
+                    }
+                    .onDelete(perform: deleteMembers)
+                } header: {
+                    Text("成员")
+                } footer: {
+                    Text("轻点成员设为默认，再次轻点取消默认；识别票据时会默认选中默认成员。长按可重命名，左滑可删除。删除成员后，原票据变为未指定成员。")
+                }
+            }
+        }
+        .navigationTitle("成员管理")
+        .toolbar {
+            ToolbarItem(placement: .navigationBarTrailing) {
+                Button {
+                    newName = ""
+                    showAddAlert = true
+                } label: {
+                    Image(systemName: "plus.circle.fill")
+                        .font(.system(size: 20))
+                }
+            }
+        }
+        .alert("添加成员", isPresented: $showAddAlert) {
+            TextField("姓名", text: $newName)
+            Button("取消", role: .cancel) {}
+            Button("添加") { addMember() }
+        }
+        .alert("重命名成员", isPresented: Binding(
+            get: { renamingMember != nil },
+            set: { if !$0 { renamingMember = nil } }
+        )) {
+            TextField("姓名", text: $renameText)
+            Button("取消", role: .cancel) { renamingMember = nil }
+            Button("保存") {
+                let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
+                if let member = renamingMember, !name.isEmpty {
+                    member.name = name
+                    try? modelContext.save()
+                }
+                renamingMember = nil
+            }
+        }
+    }
+
+    private func addMember() {
+        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !name.isEmpty else { return }
+        modelContext.insert(Member(name: name))
+        try? modelContext.save()
+    }
+
+    private func toggleDefault(_ member: Member) {
+        if defaultMemberID == member.id.uuidString {
+            defaultMemberID = ""
+        } else {
+            defaultMemberID = member.id.uuidString
+        }
+    }
+
+    private func deleteMembers(offsets: IndexSet) {
+        for index in offsets {
+            let member = members[index]
+            if defaultMemberID == member.id.uuidString {
+                defaultMemberID = ""
+            }
+            modelContext.delete(member)
+        }
+        try? modelContext.save()
     }
 }
 

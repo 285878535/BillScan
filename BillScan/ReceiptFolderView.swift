@@ -3,12 +3,94 @@ import SwiftData
 import UIKit
 import VisionKit
 
+// ── 筛选条件 ──
+
+enum DateFilterOption: String, CaseIterable, Codable {
+    case all = "全部时间"
+    case last7 = "最近7天"
+    case last30 = "最近30天"
+    case last90 = "最近3个月"
+    case thisYear = "今年"
+    case lastYear = "去年"
+    case custom = "自定义"
+}
+
+enum SortOption: String, CaseIterable, Codable {
+    case newest = "最新在前"
+    case oldest = "最旧在前"
+    case amountDesc = "金额从高到低"
+    case amountAsc = "金额从低到高"
+}
+
+enum GroupingOption: String, CaseIterable, Codable {
+    case category = "按分类"
+    case month = "按时间线"
+}
+
+struct ReceiptFilter: Codable, Equatable {
+    var dateOption: DateFilterOption = .all
+    var customStart: Date = Calendar.current.date(byAdding: .month, value: -1, to: Date()) ?? Date()
+    var customEnd: Date = Date()
+    var minAmount: String = ""
+    var maxAmount: String = ""
+    var sort: SortOption = .newest
+    var grouping: GroupingOption = .category
+
+    var isActive: Bool {
+        dateOption != .all || !minAmount.isEmpty || !maxAmount.isEmpty || sort != .newest || grouping != .category
+    }
+
+    func dateInterval() -> DateInterval? {
+        let cal = Calendar.current
+        let now = Date()
+        switch dateOption {
+        case .all:
+            return nil
+        case .last7:
+            return DateInterval(start: cal.date(byAdding: .day, value: -7, to: now) ?? now, end: now)
+        case .last30:
+            return DateInterval(start: cal.date(byAdding: .day, value: -30, to: now) ?? now, end: now)
+        case .last90:
+            return DateInterval(start: cal.date(byAdding: .month, value: -3, to: now) ?? now, end: now)
+        case .thisYear:
+            let start = cal.date(from: cal.dateComponents([.year], from: now)) ?? now
+            return DateInterval(start: start, end: now)
+        case .lastYear:
+            let thisYearStart = cal.date(from: cal.dateComponents([.year], from: now)) ?? now
+            let lastYearStart = cal.date(byAdding: .year, value: -1, to: thisYearStart) ?? now
+            return DateInterval(start: lastYearStart, end: thisYearStart)
+        case .custom:
+            let start = cal.startOfDay(for: customStart)
+            let end = cal.date(byAdding: .day, value: 1, to: cal.startOfDay(for: customEnd)) ?? customEnd
+            return DateInterval(start: start, end: max(start, end))
+        }
+    }
+}
+
+/// 保存的常用筛选（含成员/分类选择）
+struct SavedFilter: Codable, Equatable, Identifiable {
+    let id: UUID
+    var name: String
+    var filter: ReceiptFilter
+    var category: String?
+    var memberID: UUID?
+}
+
 struct ReceiptFolderView: View {
     @Query(sort: \Receipt.createdAt, order: .reverse) private var receipts: [Receipt]
     @Query(sort: \Category.createdAt) private var userCategories: [Category]
+    @Query(sort: \Member.createdAt) private var members: [Member]
     @State private var selectedReceipt: Receipt?
     @State private var searchText = ""
     @State private var selectedCategory: String? = nil
+    @State private var selectedMemberID: UUID? = nil
+    @AppStorage("defaultMemberID") private var defaultMemberID = ""
+    @State private var hasAppliedDefaultMember = false
+    @State private var filter = ReceiptFilter()
+    @State private var showFilterSheet = false
+    @State private var savedFilters: [SavedFilter] = []
+    @State private var showBatchShare = false
+    @State private var batchShareItems: [Any] = []
     @Binding var showTabBar: Bool
 
     // 批量选择/删除
@@ -29,6 +111,11 @@ struct ReceiptFolderView: View {
     // 悬浮按钮位置
     @State private var fabPosition: CGPoint = CGPoint(x: UIScreen.main.bounds.width - 50, y: UIScreen.main.bounds.height - 180)
     @GestureState private var dragOffset: CGSize = .zero
+
+    // 滚动时隐藏悬浮按钮
+    @State private var hideFab = false
+    @State private var lastScrollOffset: CGFloat?
+    @State private var fabShowTask: DispatchWorkItem?
 
     // ── 详情打开动画相关状态 ──
     @State private var showOpenAnimation = false
@@ -55,17 +142,63 @@ struct ReceiptFolderView: View {
         return userCategories.map { CategoryItem(name: $0.name, iconName: $0.iconName) }
     }
 
-    // 按分类和搜索分组票据
-    private var groupedReceipts: [String: [Receipt]] {
-        let filtered = receipts.filter { receipt in
+    // 应用成员/分类/搜索/时间/金额筛选并排序
+    private var filteredReceipts: [Receipt] {
+        let interval = filter.dateInterval()
+        let minAmount = Double(filter.minAmount)
+        let maxAmount = Double(filter.maxAmount)
+
+        var list = receipts.filter { receipt in
+            let matchesMember = selectedMemberID == nil || receipt.memberID == selectedMemberID
             let matchesCategory = selectedCategory == nil || receipt.category == selectedCategory
-            let matchesSearch = searchText.isEmpty ||
-                               receipt.type.rawValue.contains(searchText) ||
-                               receipt.displayTitle.contains(searchText) ||
-                               (receipt.merchantName?.contains(searchText) ?? false)
-            return matchesCategory && matchesSearch
+            let matchesSearch = searchText.isEmpty || matches(receipt, keyword: searchText)
+            let matchesDate = interval.map { $0.contains(receipt.date) } ?? true
+            let matchesMin = minAmount.map { (receipt.amount ?? -1) >= $0 } ?? true
+            let matchesMax = maxAmount.map { (receipt.amount ?? .greatestFiniteMagnitude) <= $0 } ?? true
+            return matchesMember && matchesCategory && matchesSearch && matchesDate && matchesMin && matchesMax
         }
-        return Dictionary(grouping: filtered) { $0.category }
+
+        switch filter.sort {
+        case .newest: list.sort { $0.date > $1.date }
+        case .oldest: list.sort { $0.date < $1.date }
+        case .amountDesc: list.sort { ($0.amount ?? 0) > ($1.amount ?? 0) }
+        case .amountAsc: list.sort { ($0.amount ?? 0) < ($1.amount ?? 0) }
+        }
+        return list
+    }
+
+    /// 分组：按分类（名称排序）或按时间线（保持排序顺序，按 年月 分段）
+    private var sections: [(title: String, items: [Receipt])] {
+        let list = filteredReceipts
+        if filter.grouping == .category {
+            let groups = Dictionary(grouping: list) { $0.category }
+            return groups.keys.sorted().map { ($0, groups[$0] ?? []) }
+        }
+        var order: [String] = []
+        var map: [String: [Receipt]] = [:]
+        for receipt in list {
+            let key = receipt.date.monthSectionString
+            if map[key] == nil {
+                order.append(key)
+                map[key] = []
+            }
+            map[key]?.append(receipt)
+        }
+        return order.map { ($0, map[$0] ?? []) }
+    }
+
+    /// 全文搜索：标题、类型、分类、商家/医院、姓名、金额、OCR 原文
+    private func matches(_ receipt: Receipt, keyword: String) -> Bool {
+        if receipt.displayTitle.contains(keyword) { return true }
+        if receipt.type.rawValue.contains(keyword) { return true }
+        if receipt.category.contains(keyword) { return true }
+        if receipt.merchantName?.contains(keyword) == true { return true }
+        if receipt.patientName?.contains(keyword) == true { return true }
+        if let amount = receipt.amount,
+           String(format: "%.2f", amount).contains(keyword) || String(Int(amount)).contains(keyword) {
+            return true
+        }
+        return receipt.extractedText.contains(keyword)
     }
 
     var body: some View {
@@ -75,19 +208,22 @@ struct ReceiptFolderView: View {
                 
                 VStack(spacing: 0) {
                     // ── 顶部标题
-                    HStack(alignment: .center) {
-                        VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .center, spacing: 8) {
+                        VStack(alignment: .leading, spacing: 3) {
                             Text("票夹")
-                                .font(.system(size: 28, weight: .bold))
+                                .font(.system(size: 26, weight: .bold))
                                 .foregroundColor(AppTheme.textPrimary)
 
                             if !receipts.isEmpty {
-                                Text(overallSummary)
+                                summaryLine
                                     .font(.system(size: 13))
-                                    .foregroundColor(AppTheme.textSecondary)
                             }
                         }
                         Spacer()
+
+                        if !members.isEmpty {
+                            memberMenu
+                        }
 
                         if !receipts.isEmpty {
                             Button {
@@ -97,28 +233,49 @@ struct ReceiptFolderView: View {
                                     selectedIDs.removeAll()
                                 }
                             } label: {
-                                Text(isSelecting ? "完成" : "选择")
-                                    .font(.system(size: 14, weight: .semibold))
-                                    .foregroundColor(AppTheme.brandPrimary)
-                                    .padding(.horizontal, 14)
-                                    .padding(.vertical, 7)
-                                    .background(AppTheme.brandPrimary.opacity(0.1))
-                                    .clipShape(Capsule())
+                                Group {
+                                    if isSelecting {
+                                        Text("完成")
+                                            .font(.system(size: 13, weight: .semibold))
+                                    } else {
+                                        Image(systemName: "checkmark.circle")
+                                            .font(.system(size: 15, weight: .semibold))
+                                    }
+                                }
+                                .foregroundColor(AppTheme.brandPrimary)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(AppTheme.brandPrimary.opacity(0.1))
+                                .clipShape(Capsule())
                             }
                         }
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 16)
-                    .padding(.bottom, 16)
+                    .padding(.top, 12)
+                    .padding(.bottom, 12)
 
-                    // ── 搜索栏
-                    SearchBar(text: $searchText, placeholder: "搜索票据类型或商家...")
-                        .padding(.horizontal, 16)
-                        .padding(.bottom, 20)
+                    // ── 搜索栏 + 筛选入口
+                    HStack(spacing: 10) {
+                        SearchBar(text: $searchText, placeholder: "搜索商家、金额、诊断或全文...")
+
+                        Button {
+                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                            showFilterSheet = true
+                        } label: {
+                            Image(systemName: filter.isActive ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+                                .font(.system(size: 19, weight: .medium))
+                                .foregroundColor(filter.isActive ? AppTheme.brandPrimary : AppTheme.textSecondary)
+                                .frame(width: 40, height: 40)
+                                .background(AppTheme.bgPrimary)
+                                .clipShape(Circle())
+                        }
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.bottom, 12)
 
                     // ── 分类选择器
                     CategoryPicker(categories: allCategoryItems, selected: $selectedCategory)
-                        .padding(.bottom, 20)
+                        .padding(.bottom, 14)
 
                     if receipts.isEmpty {
                         VStack(spacing: 12) {
@@ -133,7 +290,7 @@ struct ReceiptFolderView: View {
                                 .foregroundColor(AppTheme.textSecondary)
                         }
                         .frame(maxHeight: .infinity)
-                    } else if groupedReceipts.isEmpty {
+                    } else if sections.isEmpty {
                         VStack(spacing: 12) {
                             Image(systemName: "magnifyingglass")
                                 .font(.system(size: 48, weight: .light))
@@ -148,13 +305,22 @@ struct ReceiptFolderView: View {
                         .frame(maxHeight: .infinity)
                     } else {
                         ScrollView {
-                            VStack(spacing: AppTheme.spacingLG) {
-                                ForEach(Array(groupedReceipts.keys.sorted()), id: \.self) { category in
-                                    VStack(alignment: .leading, spacing: 12) {
-                                        SectionHeader(title: category, actionTitle: groupSummary(groupedReceipts[category] ?? []))
+                            VStack(spacing: 20) {
+                                ForEach(sections, id: \.title) { section in
+                                    VStack(alignment: .leading, spacing: 10) {
+                                        HStack(alignment: .firstTextBaseline) {
+                                            Text(section.title)
+                                                .font(.system(size: 17, weight: .semibold))
+                                                .foregroundColor(AppTheme.textPrimary)
+                                            Spacer()
+                                            Text("\(section.items.count)张")
+                                                .font(.system(size: 13))
+                                                .foregroundColor(AppTheme.textDisabled)
+                                        }
+                                        .padding(.horizontal, 16)
 
-                                        VStack(spacing: 12) {
-                                            ForEach(groupedReceipts[category] ?? []) { receipt in
+                                        VStack(spacing: 10) {
+                                            ForEach(section.items) { receipt in
                                                 ReceiptRowCard(receipt: receipt)
                                                     .overlay(alignment: .topTrailing) {
                                                         if isSelecting {
@@ -194,6 +360,18 @@ struct ReceiptFolderView: View {
                                 }
                             }
                             .padding(.bottom, isSelecting ? 110 : 32)
+                            .background(
+                                GeometryReader { proxy in
+                                    Color.clear.preference(
+                                        key: ScrollOffsetKey.self,
+                                        value: proxy.frame(in: .named("receiptScroll")).minY
+                                    )
+                                }
+                            )
+                        }
+                        .coordinateSpace(name: "receiptScroll")
+                        .onPreferenceChange(ScrollOffsetKey.self) { offset in
+                            handleScroll(offset)
                         }
                     }
                 }
@@ -205,9 +383,9 @@ struct ReceiptFolderView: View {
                     showScanningOptions = true
                 }) {
                     Image(systemName: "plus")
-                        .font(.system(size: 22, weight: .bold))
+                        .font(.system(size: 20, weight: .bold))
                         .foregroundColor(.white)
-                        .frame(width: 54, height: 54)
+                        .frame(width: 48, height: 48)
                         .background(
                             Circle()
                                 .fill(AppTheme.brandPrimary)
@@ -215,6 +393,9 @@ struct ReceiptFolderView: View {
                         )
                 }
                 .position(x: fabPosition.x + dragOffset.width, y: fabPosition.y + dragOffset.height)
+                .opacity(hideFab ? 0 : 1)
+                .scaleEffect(hideFab ? 0.85 : 1)
+                .allowsHitTesting(!hideFab)
                 .gesture(
                     DragGesture()
                         .updating($dragOffset) { value, state, _ in
@@ -251,38 +432,68 @@ struct ReceiptFolderView: View {
             .overlay(alignment: .bottom) {
                 // ── 批量删除操作栏
                 if isSelecting {
-                    HStack(spacing: 12) {
+                    HStack(spacing: 16) {
                         Button {
-                            if selectedIDs.count == receipts.count {
+                            let visibleIDs = Set(filteredReceipts.map(\.id))
+                            if selectedIDs == visibleIDs {
                                 selectedIDs.removeAll()
                             } else {
-                                selectedIDs = Set(receipts.map(\.id))
+                                selectedIDs = visibleIDs
                             }
                         } label: {
-                            Text(selectedIDs.count == receipts.count ? "取消全选" : "全选")
-                                .font(.system(size: 15, weight: .medium))
+                            Text(selectedIDs == Set(filteredReceipts.map(\.id)) && !selectedIDs.isEmpty ? "取消全选" : "全选")
+                                .font(.system(size: 14, weight: .medium))
                                 .foregroundColor(AppTheme.textPrimary)
                         }
 
-                        Spacer()
-
-                        Text("已选 \(selectedIDs.count) 张")
-                            .font(.system(size: 14))
+                        Text("已选 \(selectedIDs.count)")
+                            .font(.system(size: 13))
                             .foregroundColor(AppTheme.textSecondary)
 
+                        Spacer()
+
+                        // 批量修改分类
+                        Menu {
+                            ForEach(allCategoryItems) { cat in
+                                Button(cat.name) { batchAssignCategory(cat.name) }
+                            }
+                        } label: {
+                            Image(systemName: "tag")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(selectedIDs.isEmpty ? AppTheme.textDisabled : AppTheme.textPrimary)
+                        }
+                        .disabled(selectedIDs.isEmpty)
+
+                        // 批量修改成员
+                        Menu {
+                            Button("不指定") { batchAssignMember(nil) }
+                            ForEach(members) { member in
+                                Button(member.name) { batchAssignMember(member.id) }
+                            }
+                        } label: {
+                            Image(systemName: "person")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(selectedIDs.isEmpty ? AppTheme.textDisabled : AppTheme.textPrimary)
+                        }
+                        .disabled(selectedIDs.isEmpty)
+
+                        // 批量导出
+                        Button {
+                            batchExport()
+                        } label: {
+                            Image(systemName: "square.and.arrow.up")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(selectedIDs.isEmpty ? AppTheme.textDisabled : AppTheme.textPrimary)
+                        }
+                        .disabled(selectedIDs.isEmpty)
+
+                        // 批量删除
                         Button {
                             showBatchDeleteConfirm = true
                         } label: {
-                            HStack(spacing: 6) {
-                                Image(systemName: "trash")
-                                Text("删除")
-                            }
-                            .font(.system(size: 15, weight: .semibold))
-                            .foregroundColor(selectedIDs.isEmpty ? AppTheme.textDisabled : .white)
-                            .padding(.horizontal, 18)
-                            .padding(.vertical, 10)
-                            .background(selectedIDs.isEmpty ? AppTheme.bgSecondary : Color.red)
-                            .clipShape(Capsule())
+                            Image(systemName: "trash")
+                                .font(.system(size: 17, weight: .medium))
+                                .foregroundColor(selectedIDs.isEmpty ? AppTheme.textDisabled : .red)
                         }
                         .disabled(selectedIDs.isEmpty)
                     }
@@ -380,6 +591,20 @@ struct ReceiptFolderView: View {
                 }
                 .ignoresSafeArea()
             }
+            .sheet(isPresented: $showFilterSheet) {
+                FilterSheetView(
+                    filter: $filter,
+                    selectedCategory: $selectedCategory,
+                    selectedMemberID: $selectedMemberID,
+                    savedFilters: $savedFilters,
+                    categories: allCategoryItems,
+                    members: members
+                )
+                .presentationDetents([.medium, .large])
+            }
+            .sheet(isPresented: $showBatchShare) {
+                ShareSheet(items: batchShareItems)
+            }
             .navigationDestination(isPresented: $navigateToCapture) {
                 CaptureReceiptView(showTabBar: $showTabBar, initialImage: selectedImage, isPushed: true)
             }
@@ -394,9 +619,24 @@ struct ReceiptFolderView: View {
                 }
                 navigateToCapture = true
             }
+            .onChange(of: savedFilters) { _, _ in
+                persistSavedFilters()
+            }
             .onAppear {
                 showTabBar = true
                 insertMockDataIfNeeded()
+                loadSavedFilters()
+                // 首次进入默认选中设置的默认成员，没设置则显示全部
+                if !hasAppliedDefaultMember {
+                    hasAppliedDefaultMember = true
+                    if let uuid = UUID(uuidString: defaultMemberID), members.contains(where: { $0.id == uuid }) {
+                        selectedMemberID = uuid
+                    }
+                }
+                // 选中的成员被删除后回到“全部”
+                if let selected = selectedMemberID, !members.contains(where: { $0.id == selected }) {
+                    selectedMemberID = nil
+                }
             }
         }
     }
@@ -484,16 +724,115 @@ struct ReceiptFolderView: View {
         }
     }
 
-    private func groupSummary(_ list: [Receipt]) -> String {
-        let total = list.compactMap(\.amount).reduce(0, +)
-        guard total > 0 else { return "\(list.count)张" }
-        return "\(list.count)张 · ¥\(String(format: "%.2f", total))"
+    private func batchAssignCategory(_ name: String) {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        for receipt in receipts where selectedIDs.contains(receipt.id) {
+            receipt.category = name
+        }
+        try? modelContext.save()
+        withAnimation {
+            selectedIDs.removeAll()
+            isSelecting = false
+        }
     }
 
-    private var overallSummary: String {
-        let total = receipts.compactMap(\.amount).reduce(0, +)
-        guard total > 0 else { return "共 \(receipts.count) 张票据" }
-        return "共 \(receipts.count) 张 · 合计 ¥\(String(format: "%.2f", total))"
+    private func batchAssignMember(_ memberID: UUID?) {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        for receipt in receipts where selectedIDs.contains(receipt.id) {
+            receipt.memberID = memberID
+        }
+        try? modelContext.save()
+        withAnimation {
+            selectedIDs.removeAll()
+            isSelecting = false
+        }
+    }
+
+    private func batchExport() {
+        let images = receipts
+            .filter { selectedIDs.contains($0.id) }
+            .compactMap { UIImage(data: $0.imageData) }
+        guard !images.isEmpty else { return }
+        batchShareItems = images
+        showBatchShare = true
+    }
+
+    private func loadSavedFilters() {
+        guard let data = UserDefaults.standard.data(forKey: "savedReceiptFilters"),
+              let list = try? JSONDecoder().decode([SavedFilter].self, from: data) else { return }
+        savedFilters = list
+    }
+
+    private func persistSavedFilters() {
+        guard let data = try? JSONEncoder().encode(savedFilters) else { return }
+        UserDefaults.standard.set(data, forKey: "savedReceiptFilters")
+    }
+
+    /// 顶部统计：数量灰色，合计金额用品牌色突出；跟随当前选中的成员
+    private var summaryLine: Text {
+        let visible = receipts.filter { selectedMemberID == nil || $0.memberID == selectedMemberID }
+        let total = visible.compactMap(\.amount).reduce(0, +)
+        let count = Text("\(visible.count)张票据").foregroundColor(AppTheme.textSecondary)
+        guard total > 0 else { return count }
+        return count
+            + Text(" · ").foregroundColor(AppTheme.textSecondary)
+            + Text("¥\(String(format: "%.2f", total))")
+                .foregroundColor(AppTheme.brandPrimary)
+                .fontWeight(.semibold)
+    }
+
+    private var memberMenu: some View {
+        Menu {
+            Button {
+                selectedMemberID = nil
+            } label: {
+                if selectedMemberID == nil {
+                    Label("全部成员", systemImage: "checkmark")
+                } else {
+                    Text("全部成员")
+                }
+            }
+            ForEach(members) { member in
+                Button {
+                    selectedMemberID = member.id
+                } label: {
+                    if selectedMemberID == member.id {
+                        Label(member.name, systemImage: "checkmark")
+                    } else {
+                        Text(member.name)
+                    }
+                }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "person.crop.circle")
+                    .font(.system(size: 14))
+                Text(members.first { $0.id == selectedMemberID }?.name ?? "全部成员")
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+            }
+            .foregroundColor(selectedMemberID == nil ? AppTheme.textSecondary : AppTheme.brandPrimary)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 6)
+            .background(selectedMemberID == nil ? AppTheme.bgPrimary : AppTheme.brandPrimary.opacity(0.1))
+            .clipShape(Capsule())
+        }
+    }
+
+    private func handleScroll(_ offset: CGFloat) {
+        defer { lastScrollOffset = offset }
+        guard let last = lastScrollOffset, abs(offset - last) > 5 else { return }
+        if !hideFab {
+            withAnimation(.easeOut(duration: 0.2)) { hideFab = true }
+        }
+        fabShowTask?.cancel()
+        let task = DispatchWorkItem {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) { hideFab = false }
+        }
+        fabShowTask = task
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4, execute: task)
     }
 
     private func insertMockDataIfNeeded() {
@@ -505,6 +844,14 @@ struct ReceiptFolderView: View {
             }
             try? modelContext.save()
         }
+    }
+}
+
+// ── 滚动偏移监听（用于滚动时隐藏悬浮按钮）
+private struct ScrollOffsetKey: PreferenceKey {
+    static var defaultValue: CGFloat = 0
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
     }
 }
 
@@ -525,16 +872,16 @@ struct ReceiptRowCard: View {
                         .overlay(Image(systemName: "doc.text").foregroundColor(AppTheme.textDisabled))
                 }
             }
-            .frame(width: 76, height: 76)
-            .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+            .frame(width: 64, height: 64)
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
                     .stroke(AppTheme.divider, lineWidth: 0.5)
             )
-            
-            VStack(alignment: .leading, spacing: 4) {
+
+            VStack(alignment: .leading, spacing: 3) {
                 Text(receipt.displayTitle)
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 15, weight: .semibold))
                     .foregroundColor(AppTheme.textPrimary)
                     .lineLimit(1)
 
@@ -544,16 +891,16 @@ struct ReceiptRowCard: View {
                         .foregroundColor(AppTheme.textSecondary)
                         .lineLimit(1)
                 }
-                
+
                 HStack {
-                    Text(receipt.date.chineseDateString)
+                    Text(receipt.date.compactDateString)
                         .font(.system(size: 12))
                         .foregroundColor(AppTheme.textDisabled)
                     Spacer()
                     if let amount = receipt.amount {
                         Text("¥\(String(format: "%.2f", amount))")
-                            .font(.system(size: 16, weight: .bold))
-                            .foregroundColor(AppTheme.brandPrimary)
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundColor(AppTheme.textPrimary)
                     }
                 }
             }
@@ -574,10 +921,18 @@ struct ReceiptDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.modelContext) private var modelContext
     @Query(sort: \Category.createdAt) private var categories: [Category]
+    @Query(sort: \Member.createdAt) private var members: [Member]
     @State private var uiImage: UIImage?
     @State private var showShareSheet = false
     @State private var shareItems: [Any] = []
     @State private var showFullScreen = false
+    @State private var showRawText = false
+    @State private var showAllFields = false
+    @State private var showReRecognizeConfirm = false
+    @State private var isReRecognizing = false
+    @State private var showDeleteConfirm = false
+    @State private var isSummarizing = false
+    @State private var dragBackOffset: CGFloat = 0
 
     // ── 编辑状态 ──
     @State private var isEditing = false
@@ -585,6 +940,7 @@ struct ReceiptDetailView: View {
     @State private var draftFields: [String: String] = [:]
     @State private var draftAmount = ""
     @State private var draftCategory = ""
+    @State private var draftMemberID: UUID?
     @State private var draftItems = ""
     @State private var customDrafts: [CustomFieldDraft] = []
 
@@ -606,127 +962,217 @@ struct ReceiptDetailView: View {
             
             ScrollView {
                 VStack(spacing: 0) {
-                    // ── Hero 图区域
-                    ZStack(alignment: .bottomLeading) {
+                    // ── Hero 图区域（压缩高度，让详情首屏可见更多）
+                    ZStack(alignment: .top) {
                         if let image = uiImage {
                             Image(uiImage: image)
                                 .resizable()
                                 .aspectRatio(contentMode: .fill)
-                                .frame(width: UIScreen.main.bounds.width, height: 380)
+                                .frame(width: UIScreen.main.bounds.width, height: 240)
                                 .clipped()
+                                .contentShape(Rectangle())
                                 .onTapGesture { showFullScreen = true }
+                                .overlay(alignment: .bottomTrailing) {
+                                    HStack(spacing: 4) {
+                                        Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                            .font(.system(size: 10, weight: .semibold))
+                                        Text("查看大图")
+                                            .font(.system(size: 11, weight: .medium))
+                                    }
+                                    .foregroundColor(.white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(Color.black.opacity(0.35), in: Capsule())
+                                    .padding(.trailing, 12)
+                                    .padding(.bottom, 34)
+                                    .allowsHitTesting(false)
+                                }
                         } else {
                             ZStack {
                                 Rectangle().fill(AppTheme.bgSecondary)
                                 Image(systemName: "doc.text.fill")
-                                    .font(.system(size: 80))
+                                    .font(.system(size: 60))
                                     .foregroundColor(AppTheme.brandPrimary.opacity(0.15))
                             }
-                            .frame(width: UIScreen.main.bounds.width, height: 380)
+                            .frame(width: UIScreen.main.bounds.width, height: 240)
                         }
 
-                        // 底部渐变遮罩
-                        LinearGradient(
-                            colors: [.clear, .black.opacity(0.4)],
-                            startPoint: .center,
-                            endPoint: .bottom
-                        )
-                        .frame(height: 140)
-                        .frame(maxWidth: .infinity, alignment: .bottom)
-
                         // 顶部按钮
-                        VStack {
-                            HStack {
-                                Button {
-                                    if let onClose {
-                                        onClose()
-                                    } else {
-                                        dismiss()
-                                    }
-                                } label: {
-                                    Image(systemName: "chevron.left")
+                        HStack(spacing: 10) {
+                            Button {
+                                if let onClose {
+                                    onClose()
+                                } else {
+                                    dismiss()
+                                }
+                            } label: {
+                                Image(systemName: "chevron.left")
+                                    .foregroundColor(.white)
+                                    .font(.system(size: 16, weight: .semibold))
+                                    .frame(width: 36, height: 36)
+                                    .background(Color.black.opacity(0.35))
+                                    .clipShape(Circle())
+                            }
+                            Spacer()
+                            if !isEditing {
+                                Button { beginEdit() } label: {
+                                    Image(systemName: "pencil")
                                         .foregroundColor(.white)
                                         .font(.system(size: 16, weight: .semibold))
                                         .frame(width: 36, height: 36)
-                                        .background(.ultraThinMaterial)
+                                        .background(Color.black.opacity(0.35))
                                         .clipShape(Circle())
                                 }
-                                Spacer()
-                                if !isEditing {
-                                    Button { beginEdit() } label: {
-                                        Image(systemName: "pencil")
-                                            .foregroundColor(.white)
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .frame(width: 36, height: 36)
-                                            .background(.ultraThinMaterial)
-                                            .clipShape(Circle())
+                                Menu {
+                                    Button { showFullScreen = true } label: {
+                                        Label("查看大图", systemImage: "arrow.up.left.and.arrow.down.right")
                                     }
                                     Button { exportAsImage() } label: {
-                                        Image(systemName: "square.and.arrow.up")
-                                            .foregroundColor(.white)
-                                            .font(.system(size: 16, weight: .semibold))
-                                            .frame(width: 36, height: 36)
-                                            .background(.ultraThinMaterial)
-                                            .clipShape(Circle())
+                                        Label("分享图片", systemImage: "square.and.arrow.up")
                                     }
+                                    Button { exportAsPDF() } label: {
+                                        Label("导出 PDF", systemImage: "doc.richtext")
+                                    }
+                                    Divider()
+                                    Button { beginEdit() } label: {
+                                        Label("编辑信息", systemImage: "pencil")
+                                    }
+                                    Menu {
+                                        ForEach(categories) { cat in
+                                            Button {
+                                                receipt.category = cat.name
+                                                try? modelContext.save()
+                                            } label: {
+                                                if receipt.category == cat.name {
+                                                    Label(cat.name, systemImage: "checkmark")
+                                                } else {
+                                                    Text(cat.name)
+                                                }
+                                            }
+                                        }
+                                    } label: {
+                                        Label("修改分类", systemImage: "tag")
+                                    }
+                                    if !members.isEmpty {
+                                        Menu {
+                                            Button {
+                                                receipt.memberID = nil
+                                                try? modelContext.save()
+                                            } label: {
+                                                if receipt.memberID == nil {
+                                                    Label("不指定", systemImage: "checkmark")
+                                                } else {
+                                                    Text("不指定")
+                                                }
+                                            }
+                                            ForEach(members) { member in
+                                                Button {
+                                                    receipt.memberID = member.id
+                                                    try? modelContext.save()
+                                                } label: {
+                                                    if receipt.memberID == member.id {
+                                                        Label(member.name, systemImage: "checkmark")
+                                                    } else {
+                                                        Text(member.name)
+                                                    }
+                                                }
+                                            }
+                                        } label: {
+                                            Label("修改成员", systemImage: "person")
+                                        }
+                                    }
+                                    Button { showReRecognizeConfirm = true } label: {
+                                        Label("重新识别", systemImage: "arrow.triangle.2.circlepath")
+                                    }
+                                    Divider()
+                                    Button(role: .destructive) { showDeleteConfirm = true } label: {
+                                        Label("删除票据", systemImage: "trash")
+                                    }
+                                } label: {
+                                    Image(systemName: "ellipsis")
+                                        .foregroundColor(.white)
+                                        .font(.system(size: 16, weight: .semibold))
+                                        .frame(width: 36, height: 36)
+                                        .background(Color.black.opacity(0.35))
+                                        .clipShape(Circle())
                                 }
                             }
-                            .padding(.horizontal, 16)
-                            .padding(.top, 52)
-                            Spacer()
                         }
+                        .padding(.horizontal, 16)
+                        .padding(.top, 52)
                     }
                     
                     // ── 信息卡片
-                    VStack(spacing: 20) {
-                        // 分类 + 类型 + 日期 + 金额（紧凑单行）
-                        HStack(alignment: .center, spacing: 12) {
-                            VStack(alignment: .leading, spacing: 6) {
-                                HStack(spacing: 8) {
-                                    Text(isEditing ? draftCategory : receipt.category)
+                    VStack(alignment: .leading, spacing: 16) {
+                        // 标签 + 日期
+                        HStack(spacing: 8) {
+                            Text(isEditing ? draftCategory : receipt.category)
+                                .font(.system(size: 12, weight: .medium))
+                                .lineLimit(1)
+                                .fixedSize()
+                                .foregroundColor(.white)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 4)
+                                .background(AppTheme.brandPrimary)
+                                .cornerRadius(6)
+
+                            if !isEditing, let memberName = memberName {
+                                HStack(spacing: 3) {
+                                    Image(systemName: "person.fill")
+                                        .font(.system(size: 10))
+                                    Text(memberName)
                                         .font(.system(size: 12, weight: .medium))
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 10)
-                                        .padding(.vertical, 4)
-                                        .background(AppTheme.brandPrimary)
-                                        .cornerRadius(6)
-
-                                    Text(receipt.date.chineseDateString)
-                                        .font(.system(size: 13))
-                                        .foregroundColor(AppTheme.textDisabled)
+                                        .lineLimit(1)
+                                        .fixedSize()
                                 }
-
-                                Text(receipt.displayTitle)
-                                    .font(.system(size: 22, weight: .bold))
-                                    .foregroundColor(AppTheme.textPrimary)
-                                    .lineLimit(2)
-
-                                if !receipt.displaySubtitle.isEmpty {
-                                    Text(receipt.displaySubtitle)
-                                        .font(.system(size: 13))
-                                        .foregroundColor(AppTheme.textSecondary)
-                                }
+                                .foregroundColor(AppTheme.brandPrimary)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 4)
+                                .background(AppTheme.brandPrimary.opacity(0.1))
+                                .cornerRadius(6)
                             }
 
                             Spacer()
 
-                            if isEditing {
-                                TextField("金额", text: $draftAmount)
-                                    .keyboardType(.decimalPad)
-                                    .font(.system(size: 18, weight: .bold))
-                                    .multilineTextAlignment(.trailing)
-                                    .frame(width: 110)
-                                    .padding(.horizontal, 12)
-                                    .padding(.vertical, 10)
-                                    .background(AppTheme.bgSecondary)
-                                    .cornerRadius(10)
-                            } else if let amount = receipt.amount {
-                                Text("¥\(String(format: "%.2f", amount))")
-                                    .font(.system(size: 26, weight: .heavy))
-                                    .foregroundColor(AppTheme.brandPrimary)
+                            Text(receipt.date.chineseDateString)
+                                .font(.system(size: 12))
+                                .foregroundColor(AppTheme.textDisabled)
+                        }
+
+                        // 标题 + 副标题
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(receipt.displayTitle)
+                                .font(.system(size: 20, weight: .bold))
+                                .foregroundColor(AppTheme.textPrimary)
+                                .lineLimit(2)
+
+                            if !receipt.displaySubtitle.isEmpty {
+                                Text(receipt.displaySubtitle)
+                                    .font(.system(size: 13))
+                                    .foregroundColor(AppTheme.textSecondary)
                             }
                         }
-                        .padding(.top, 4)
+
+                        // 金额（最重要的信息独占一行）
+                        if isEditing {
+                            TextField("金额", text: $draftAmount)
+                                .keyboardType(.decimalPad)
+                                .font(.system(size: 20, weight: .bold))
+                                .frame(width: 150)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.bgSecondary)
+                                .cornerRadius(10)
+                        } else if let amount = receipt.amount {
+                            Text("¥\(String(format: "%.2f", amount))")
+                                .font(.system(size: 30, weight: .heavy))
+                                .foregroundColor(AppTheme.brandPrimary)
+                        }
+
+                        // AI 摘要
+                        if !isEditing {
+                            aiSummarySection
+                        }
 
                         // 编辑模式下的分类选择
                         if isEditing {
@@ -748,6 +1194,18 @@ struct ReceiptDetailView: View {
                                             .foregroundColor(draftCategory == cat.name ? .white : AppTheme.textPrimary)
                                             .cornerRadius(8)
                                         }
+                                    }
+                                }
+                            }
+                        }
+
+                        // 编辑模式下的成员选择
+                        if isEditing, !members.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    editMemberChip(title: "不指定", id: nil)
+                                    ForEach(members) { member in
+                                        editMemberChip(title: member.name, id: member.id)
                                     }
                                 }
                             }
@@ -811,10 +1269,10 @@ struct ReceiptDetailView: View {
                             }
                         } else if !detailFields.isEmpty {
                             VStack(spacing: 0) {
-                                ForEach(Array(detailFields.enumerated()), id: \.offset) { index, item in
+                                ForEach(Array(visibleDetailFields.enumerated()), id: \.offset) { index, item in
                                     HStack(alignment: .top, spacing: 12) {
                                         Text(item.0)
-                                            .font(.system(size: 14))
+                                            .font(.system(size: 13))
                                             .foregroundColor(AppTheme.textSecondary)
                                         Spacer()
                                         Text(item.1)
@@ -822,11 +1280,29 @@ struct ReceiptDetailView: View {
                                             .foregroundColor(AppTheme.textPrimary)
                                             .multilineTextAlignment(.trailing)
                                     }
-                                    .padding(.horizontal, 16)
-                                    .padding(.vertical, 12)
+                                    .padding(.horizontal, 14)
+                                    .padding(.vertical, 11)
 
-                                    if index < detailFields.count - 1 {
-                                        Divider().padding(.leading, 16)
+                                    if index < visibleDetailFields.count - 1 {
+                                        Divider().padding(.leading, 14)
+                                    }
+                                }
+
+                                // 次要字段折叠
+                                if detailFields.count > 6 {
+                                    Divider().padding(.leading, 14)
+                                    Button {
+                                        withAnimation(.easeInOut(duration: 0.2)) { showAllFields.toggle() }
+                                    } label: {
+                                        HStack(spacing: 4) {
+                                            Text(showAllFields ? "收起" : "展开全部 \(detailFields.count) 项")
+                                            Image(systemName: showAllFields ? "chevron.up" : "chevron.down")
+                                                .font(.system(size: 10, weight: .semibold))
+                                        }
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(AppTheme.brandPrimary)
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.vertical, 11)
                                     }
                                 }
                             }
@@ -851,17 +1327,31 @@ struct ReceiptDetailView: View {
                                 }
                             }
                         } else if let items = receipt.additionalFields?["检验项目详情"], !items.isEmpty {
-                            VStack(alignment: .leading, spacing: 8) {
-                                Text("检验项目")
-                                    .font(.system(size: 14))
-                                    .foregroundColor(AppTheme.textSecondary)
-                                Text(items)
-                                    .font(.system(size: 13))
-                                    .foregroundColor(AppTheme.textPrimary)
-                                    .lineSpacing(6)
+                            let lines = items.components(separatedBy: .newlines)
+                                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                                .filter { !$0.isEmpty }
+                            VStack(alignment: .leading, spacing: 0) {
+                                HStack(alignment: .firstTextBaseline) {
+                                    Text("检验项目")
+                                        .font(.system(size: 13, weight: .medium))
+                                        .foregroundColor(AppTheme.textSecondary)
+                                    Spacer()
+                                    Text("\(lines.count)项")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(AppTheme.textDisabled)
+                                }
+                                .padding(.horizontal, 14)
+                                .padding(.top, 12)
+                                .padding(.bottom, 4)
+
+                                ForEach(Array(lines.enumerated()), id: \.offset) { index, line in
+                                    labItemRow(line)
+                                    if index < lines.count - 1 {
+                                        Divider().padding(.leading, 14)
+                                    }
+                                }
                             }
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .padding(16)
+                            .padding(.bottom, 4)
                             .background(AppTheme.bgSecondary)
                             .cornerRadius(12)
                         }
@@ -893,40 +1383,118 @@ struct ReceiptDetailView: View {
                                 }
                             }
                         } else if !receipt.extractedText.isEmpty {
-                            DisclosureGroup {
-                                Text(receipt.extractedText)
-                                    .font(.system(size: 12))
-                                    .foregroundColor(AppTheme.textSecondary)
-                                    .lineSpacing(4)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                    .padding(.top, 8)
-                            } label: {
-                                Text("查看识别原文")
-                                    .font(.system(size: 14, weight: .medium))
-                                    .foregroundColor(AppTheme.brandPrimary)
+                            Button { showRawText = true } label: {
+                                HStack(spacing: 10) {
+                                    Image(systemName: "doc.text.magnifyingglass")
+                                        .font(.system(size: 16))
+                                        .foregroundColor(AppTheme.brandPrimary)
+                                    Text("查看识别原文")
+                                        .font(.system(size: 15, weight: .medium))
+                                        .foregroundColor(AppTheme.textPrimary)
+                                    Spacer()
+                                    Image(systemName: "chevron.right")
+                                        .font(.system(size: 13, weight: .semibold))
+                                        .foregroundColor(AppTheme.textDisabled)
+                                }
+                                .padding(14)
+                                .background(AppTheme.bgSecondary)
+                                .cornerRadius(12)
                             }
-                            .padding(16)
-                            .background(AppTheme.bgSecondary)
-                            .cornerRadius(12)
                         }
 
                         Spacer().frame(height: 60)
                     }
-                    .padding(24)
+                    .padding(20)
                     .background(AppTheme.bgPrimary)
                     .cornerRadius(24, corners: [.topLeft, .topRight])
-                    .offset(y: -30)
+                    .offset(y: -24)
                 }
             }
             .ignoresSafeArea(edges: .top)
         }
         .navigationBarHidden(true)
+        .offset(x: dragBackOffset)
+        .simultaneousGesture(
+            // 从左边缘右滑返回（自定义覆盖层没有系统返回手势）
+            DragGesture(minimumDistance: 15, coordinateSpace: .global)
+                .onChanged { value in
+                    guard value.startLocation.x < 50,
+                          value.translation.width > 0,
+                          value.translation.width > abs(value.translation.height) else { return }
+                    dragBackOffset = value.translation.width
+                }
+                .onEnded { value in
+                    guard value.startLocation.x < 50 else { return }
+                    if value.translation.width > 110 || value.predictedEndTranslation.width > 220 {
+                        if let onClose {
+                            onClose()
+                        } else {
+                            dismiss()
+                        }
+                    } else {
+                        withAnimation(.spring(response: 0.3, dampingFraction: 0.9)) {
+                            dragBackOffset = 0
+                        }
+                    }
+                }
+        )
         .sheet(isPresented: $showShareSheet) {
             ShareSheet(items: shareItems)
+        }
+        .sheet(isPresented: $showRawText) {
+            NavigationStack {
+                ScrollView {
+                    Text(receipt.extractedText)
+                        .font(.system(size: 13))
+                        .foregroundColor(AppTheme.textPrimary)
+                        .lineSpacing(5)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(16)
+                }
+                .navigationTitle("识别原文")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button("完成") { showRawText = false }
+                    }
+                }
+            }
         }
         .fullScreenCover(isPresented: $showFullScreen) {
             if let image = uiImage {
                 FullScreenImageView(image: image)
+            }
+        }
+        .confirmationDialog(
+            "重新识别将覆盖当前的识别字段，图片不受影响",
+            isPresented: $showReRecognizeConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("重新识别") { reRecognize() }
+            Button("取消", role: .cancel) {}
+        }
+        .confirmationDialog(
+            "删除这张票据？删除后不可恢复",
+            isPresented: $showDeleteConfirm,
+            titleVisibility: .visible
+        ) {
+            Button("删除", role: .destructive) { deleteSelf() }
+            Button("取消", role: .cancel) {}
+        }
+        .overlay {
+            if isReRecognizing {
+                ZStack {
+                    Color.black.opacity(0.15).ignoresSafeArea()
+                    VStack(spacing: 10) {
+                        ProgressView()
+                        Text("重新识别中...")
+                            .font(.system(size: 14, weight: .medium))
+                            .foregroundColor(AppTheme.textSecondary)
+                    }
+                    .padding(24)
+                    .background(AppTheme.bgPrimary)
+                    .cornerRadius(16)
+                }
             }
         }
         .onAppear {
@@ -949,7 +1517,7 @@ struct ReceiptDetailView: View {
                 }
             }
         }
-        let hiddenKeys = Set(["分类", "票据类型", "AI结构化文本", "AI解析状态", "模型版本", "解析模式", "明细信息", "项目数", "检验项目详情"])
+        let hiddenKeys = Set(["分类", "票据类型", "AI结构化文本", "AI解析状态", "AI摘要", "模型版本", "解析模式", "明细信息", "项目数", "检验项目详情"])
         let preferredOrder = [
             "商家名称", "医疗机构", "医院", "门店名称", "商户名称",
             "总金额", "金额", "实付金额", "合计", "费用",
@@ -975,11 +1543,204 @@ struct ReceiptDetailView: View {
         return result
     }
 
+    private var memberName: String? {
+        members.first { $0.id == receipt.memberID }?.name
+    }
+
+    /// AI 摘要卡片：已有摘要直接展示（可重新生成），没有且配置了云模型时显示生成入口
+    @ViewBuilder
+    private var aiSummarySection: some View {
+        if let summary = receipt.additionalFields?["AI摘要"], !summary.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 5) {
+                    Image(systemName: "sparkles")
+                        .font(.system(size: 12))
+                        .foregroundColor(AppTheme.brandPrimary)
+                    Text("AI 摘要")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(AppTheme.textSecondary)
+                    Spacer()
+                    if isSummarizing {
+                        ProgressView().scaleEffect(0.7)
+                    } else {
+                        Button { generateSummary() } label: {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundColor(AppTheme.textDisabled)
+                        }
+                    }
+                }
+                Text(summary)
+                    .font(.system(size: 13))
+                    .foregroundColor(AppTheme.textPrimary)
+                    .lineSpacing(4)
+            }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(AppTheme.brandPrimary.opacity(0.06))
+            .cornerRadius(12)
+        } else if LocalLLMService.shared.canProcessSelectedModel && !receipt.extractedText.isEmpty {
+            Button { generateSummary() } label: {
+                HStack(spacing: 6) {
+                    if isSummarizing {
+                        ProgressView().scaleEffect(0.8)
+                        Text("正在生成摘要...")
+                    } else {
+                        Image(systemName: "sparkles")
+                        Text("生成 AI 摘要")
+                    }
+                }
+                .font(.system(size: 14, weight: .medium))
+                .foregroundColor(AppTheme.brandPrimary)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 11)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 12, style: .continuous)
+                        .strokeBorder(AppTheme.brandPrimary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [5]))
+                )
+            }
+            .disabled(isSummarizing)
+        }
+    }
+
+    private func generateSummary() {
+        guard !isSummarizing, !receipt.extractedText.isEmpty else { return }
+        isSummarizing = true
+        LocalLLMService.shared.summarizeReceipt(receipt.extractedText) { summary in
+            isSummarizing = false
+            guard let summary, !summary.isEmpty else { return }
+            var fields = receipt.additionalFields ?? [:]
+            fields["AI摘要"] = summary
+            receipt.additionalFields = fields
+            try? modelContext.save()
+        }
+    }
+
+    private func deleteSelf() {
+        UINotificationFeedbackGenerator().notificationOccurred(.success)
+        if let onClose {
+            onClose()
+        } else {
+            dismiss()
+        }
+        // 等关闭动画结束后再删除，避免详情页在过渡中访问已删除的模型
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+            modelContext.delete(receipt)
+            try? modelContext.save()
+        }
+    }
+
+    private func exportAsPDF() {
+        guard let image = uiImage else { return }
+        let bounds = CGRect(origin: .zero, size: image.size)
+        let renderer = UIGraphicsPDFRenderer(bounds: bounds)
+        let data = renderer.pdfData { context in
+            context.beginPage()
+            image.draw(in: bounds)
+        }
+        let safeName = receipt.displayTitle.replacingOccurrences(of: "/", with: "-")
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("\(safeName).pdf")
+        do {
+            try data.write(to: url)
+            shareItems = [url]
+            showShareSheet = true
+        } catch {
+            return
+        }
+    }
+
+    /// 折叠状态下只显示前 6 个重要字段（detailFields 已按重要程度排序）
+    private var visibleDetailFields: [(String, String)] {
+        showAllFields ? detailFields : Array(detailFields.prefix(6))
+    }
+
+    private enum LabStatus {
+        case high, low
+    }
+
+    private func labStatus(for line: String) -> LabStatus? {
+        if line.contains("↑") || line.contains("偏高") { return .high }
+        if line.contains("↓") || line.contains("偏低") { return .low }
+        return nil
+    }
+
+    /// 检验项目行：异常项打偏高/偏低标签，参考值弱化显示
+    private func labItemRow(_ line: String) -> some View {
+        var main = line
+        var reference: String?
+        if let range = line.range(of: "参考") {
+            main = String(line[..<range.lowerBound])
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ，,（("))
+            reference = String(line[range.lowerBound...])
+                .trimmingCharacters(in: CharacterSet(charactersIn: " ）)"))
+        }
+        let status = labStatus(for: line)
+
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(main)
+                    .font(.system(size: 13))
+                    .foregroundColor(AppTheme.textPrimary)
+                if let reference {
+                    Text(reference)
+                        .font(.system(size: 11))
+                        .foregroundColor(AppTheme.textDisabled)
+                }
+            }
+            Spacer()
+            if let status {
+                Text(status == .high ? "偏高" : "偏低")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(status == .high ? .red : .blue)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background((status == .high ? Color.red : Color.blue).opacity(0.1))
+                    .clipShape(Capsule())
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
+    }
+
+    private func reRecognize() {
+        guard let image = uiImage, !isReRecognizing else { return }
+        isReRecognizing = true
+        OCRManager.shared.recognizeText(from: image) { text, type, fields in
+            isReRecognizing = false
+            receipt.extractedText = text
+            receipt.type = type
+            receipt.additionalFields = fields
+            receipt.amount = Double(Self.firstValue(in: fields, keys: ["总金额", "金额", "实付金额", "合计", "费用"]) ?? "")
+            receipt.merchantName = Self.firstValue(in: fields, keys: ["商家名称", "医疗机构", "医院", "门店名称", "商户名称"])
+            receipt.patientName = Self.firstValue(in: fields, keys: ["病人姓名", "姓名", "客户姓名", "乘客姓名"])
+            try? modelContext.save()
+        }
+    }
+
+    private func editMemberChip(title: String, id: UUID?) -> some View {
+        Button {
+            draftMemberID = id
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: id == nil ? "person.slash" : "person.fill")
+                    .font(.system(size: 12))
+                Text(title)
+                    .font(.system(size: 13))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(draftMemberID == id ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+            .foregroundColor(draftMemberID == id ? .white : AppTheme.textPrimary)
+            .cornerRadius(8)
+        }
+    }
+
     private func beginEdit() {
         editKeys = detailFields.map(\.0)
         draftFields = Dictionary(uniqueKeysWithValues: detailFields)
         draftAmount = receipt.amount.map { String(format: "%.2f", $0) } ?? ""
         draftCategory = receipt.category
+        draftMemberID = receipt.memberID
         draftItems = receipt.additionalFields?["检验项目详情"] ?? ""
         customDrafts = []
         withAnimation { isEditing = true }
@@ -1031,6 +1792,7 @@ struct ReceiptDetailView: View {
         }
 
         receipt.category = draftCategory
+        receipt.memberID = draftMemberID
         receipt.additionalFields = fields
         receipt.merchantName = Self.firstValue(in: fields, keys: ["商家名称", "医疗机构", "医院", "门店名称", "商户名称"])
         receipt.patientName = Self.firstValue(in: fields, keys: ["病人姓名", "姓名", "客户姓名", "乘客姓名"])
@@ -1061,6 +1823,274 @@ extension Date {
         formatter.locale = Locale(identifier: "zh_CN")
         formatter.dateFormat = "yyyy年M月d日"
         return formatter.string(from: self)
+    }
+
+    /// 列表卡片用的紧凑日期
+    var compactDateString: String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy.MM.dd"
+        return formatter.string(from: self)
+    }
+
+    /// 时间线分组的段落标题
+    var monthSectionString: String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy年M月"
+        return formatter.string(from: self)
+    }
+}
+
+// ── 筛选面板（Bottom Sheet）
+struct FilterSheetView: View {
+    @Binding var filter: ReceiptFilter
+    @Binding var selectedCategory: String?
+    @Binding var selectedMemberID: UUID?
+    @Binding var savedFilters: [SavedFilter]
+    let categories: [CategoryItem]
+    let members: [Member]
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var showSaveAlert = false
+    @State private var saveName = ""
+
+    private let chipColumns = [GridItem(.adaptive(minimum: 92), spacing: 8)]
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 22) {
+                    // 常用筛选
+                    if !savedFilters.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionTitle("常用筛选")
+                            ScrollView(.horizontal, showsIndicators: false) {
+                                HStack(spacing: 8) {
+                                    ForEach(savedFilters) { saved in
+                                        Button {
+                                            apply(saved)
+                                        } label: {
+                                            HStack(spacing: 4) {
+                                                Image(systemName: "bookmark.fill")
+                                                    .font(.system(size: 10))
+                                                Text(saved.name)
+                                                    .font(.system(size: 13, weight: .medium))
+                                            }
+                                            .foregroundColor(AppTheme.brandPrimary)
+                                            .padding(.horizontal, 12)
+                                            .padding(.vertical, 7)
+                                            .background(AppTheme.brandPrimary.opacity(0.1))
+                                            .clipShape(Capsule())
+                                        }
+                                        .contextMenu {
+                                            Button(role: .destructive) {
+                                                savedFilters.removeAll { $0.id == saved.id }
+                                            } label: {
+                                                Label("删除", systemImage: "trash")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                            Text("长按可删除常用筛选")
+                                .font(.system(size: 11))
+                                .foregroundColor(AppTheme.textDisabled)
+                        }
+                    }
+
+                    // 时间
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionTitle("时间")
+                        LazyVGrid(columns: chipColumns, spacing: 8) {
+                            ForEach(DateFilterOption.allCases, id: \.self) { option in
+                                chip(option.rawValue, isSelected: filter.dateOption == option) {
+                                    filter.dateOption = option
+                                }
+                            }
+                        }
+                        if filter.dateOption == .custom {
+                            VStack(spacing: 0) {
+                                DatePicker("开始日期", selection: $filter.customStart, displayedComponents: .date)
+                                    .font(.system(size: 14))
+                                    .padding(.vertical, 4)
+                                DatePicker("结束日期", selection: $filter.customEnd, in: filter.customStart..., displayedComponents: .date)
+                                    .font(.system(size: 14))
+                                    .padding(.vertical, 4)
+                            }
+                            .padding(.horizontal, 14)
+                            .padding(.vertical, 6)
+                            .background(AppTheme.bgSecondary)
+                            .cornerRadius(12)
+                        }
+                    }
+
+                    // 分类
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionTitle("分类")
+                        LazyVGrid(columns: chipColumns, spacing: 8) {
+                            chip("全部", isSelected: selectedCategory == nil) {
+                                selectedCategory = nil
+                            }
+                            ForEach(categories) { cat in
+                                chip(cat.name, isSelected: selectedCategory == cat.name) {
+                                    selectedCategory = cat.name
+                                }
+                            }
+                        }
+                    }
+
+                    // 成员
+                    if !members.isEmpty {
+                        VStack(alignment: .leading, spacing: 10) {
+                            sectionTitle("成员")
+                            LazyVGrid(columns: chipColumns, spacing: 8) {
+                                chip("全部", isSelected: selectedMemberID == nil) {
+                                    selectedMemberID = nil
+                                }
+                                ForEach(members) { member in
+                                    chip(member.name, isSelected: selectedMemberID == member.id) {
+                                        selectedMemberID = member.id
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    // 金额区间
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionTitle("金额区间")
+                        HStack(spacing: 10) {
+                            TextField("最低", text: $filter.minAmount)
+                                .keyboardType(.decimalPad)
+                                .font(.system(size: 15))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.bgSecondary)
+                                .cornerRadius(10)
+                            Text("—")
+                                .foregroundColor(AppTheme.textDisabled)
+                            TextField("最高", text: $filter.maxAmount)
+                                .keyboardType(.decimalPad)
+                                .font(.system(size: 15))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 10)
+                                .background(AppTheme.bgSecondary)
+                                .cornerRadius(10)
+                        }
+                    }
+
+                    // 排序
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionTitle("排序")
+                        LazyVGrid(columns: chipColumns, spacing: 8) {
+                            ForEach(SortOption.allCases, id: \.self) { option in
+                                chip(option.rawValue, isSelected: filter.sort == option) {
+                                    filter.sort = option
+                                }
+                            }
+                        }
+                    }
+
+                    // 分组方式
+                    VStack(alignment: .leading, spacing: 10) {
+                        sectionTitle("分组方式")
+                        LazyVGrid(columns: chipColumns, spacing: 8) {
+                            ForEach(GroupingOption.allCases, id: \.self) { option in
+                                chip(option.rawValue, isSelected: filter.grouping == option) {
+                                    filter.grouping = option
+                                }
+                            }
+                        }
+                    }
+                }
+                .padding(16)
+                .padding(.bottom, 70)
+            }
+            .background(AppTheme.bgPrimary)
+            .navigationTitle("筛选")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("重置") {
+                        filter = ReceiptFilter()
+                        selectedCategory = nil
+                        selectedMemberID = nil
+                    }
+                    .foregroundColor(AppTheme.textSecondary)
+                }
+                ToolbarItem(placement: .navigationBarTrailing) {
+                    Button("完成") { dismiss() }
+                        .fontWeight(.semibold)
+                        .foregroundColor(AppTheme.brandPrimary)
+                }
+            }
+            .safeAreaInset(edge: .bottom) {
+                Button {
+                    saveName = ""
+                    showSaveAlert = true
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "bookmark")
+                        Text("保存为常用筛选")
+                    }
+                    .font(.system(size: 15, weight: .semibold))
+                    .foregroundColor(AppTheme.brandPrimary)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 13)
+                    .background(AppTheme.brandPrimary.opacity(0.1))
+                    .clipShape(Capsule())
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 8)
+                .background(AppTheme.bgPrimary)
+            }
+            .alert("保存筛选", isPresented: $showSaveAlert) {
+                TextField("名称，如：今年医疗票据", text: $saveName)
+                Button("取消", role: .cancel) {}
+                Button("保存") {
+                    let name = saveName.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !name.isEmpty else { return }
+                    savedFilters.append(SavedFilter(
+                        id: UUID(),
+                        name: name,
+                        filter: filter,
+                        category: selectedCategory,
+                        memberID: selectedMemberID
+                    ))
+                }
+            }
+        }
+    }
+
+    private func apply(_ saved: SavedFilter) {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        filter = saved.filter
+        selectedCategory = saved.category
+        // 成员可能已被删除，回退到全部
+        if let memberID = saved.memberID, members.contains(where: { $0.id == memberID }) {
+            selectedMemberID = memberID
+        } else {
+            selectedMemberID = nil
+        }
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title)
+            .font(.system(size: 13, weight: .medium))
+            .foregroundColor(AppTheme.textSecondary)
+    }
+
+    private func chip(_ title: String, isSelected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 13, weight: isSelected ? .semibold : .medium))
+                .lineLimit(1)
+                .frame(maxWidth: .infinity)
+                .padding(.vertical, 8)
+                .background(isSelected ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+                .foregroundColor(isSelected ? .white : AppTheme.textPrimary)
+                .cornerRadius(10)
+        }
     }
 }
 

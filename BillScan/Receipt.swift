@@ -17,9 +17,23 @@ class Category: Identifiable {
 }
 
 @Model
+class Member: Identifiable {
+    var id: UUID
+    var name: String
+    var createdAt: Date
+
+    init(id: UUID = UUID(), name: String, createdAt: Date = Date()) {
+        self.id = id
+        self.name = name
+        self.createdAt = createdAt
+    }
+}
+
+@Model
 class Receipt: Identifiable {
     var id: UUID
     var type: ReceiptType
+    var memberID: UUID?
     var patientName: String?
     var amount: Double?
     var date: Date
@@ -33,6 +47,7 @@ class Receipt: Identifiable {
     init(
         id: UUID = UUID(),
         type: ReceiptType,
+        memberID: UUID? = nil,
         patientName: String? = nil,
         amount: Double? = nil,
         date: Date = Date(),
@@ -45,6 +60,7 @@ class Receipt: Identifiable {
     ) {
         self.id = id
         self.type = type
+        self.memberID = memberID
         self.patientName = patientName
         self.amount = amount
         self.date = date

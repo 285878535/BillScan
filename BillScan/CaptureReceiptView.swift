@@ -28,6 +28,10 @@ struct CaptureReceiptView: View {
     @State private var showSuccessToast = false
     @State private var shouldAutoCropSelectedPhoto = false
     @Query(sort: \Category.createdAt) private var categories: [Category]
+    @Query(sort: \Member.createdAt) private var members: [Member]
+    @AppStorage("defaultMemberID") private var defaultMemberID = ""
+    @State private var selectedMemberID: UUID?
+    @State private var hasAppliedDefaultMember = false
     @Binding var showTabBar: Bool
     
     var isPushed: Bool = false
@@ -191,6 +195,23 @@ struct CaptureReceiptView: View {
                                         }
                                     }
                                 }
+
+                                if !members.isEmpty {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("归属成员")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundColor(AppTheme.textSecondary)
+
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                memberChip(title: "不指定", id: nil)
+                                                ForEach(members) { member in
+                                                    memberChip(title: member.name, id: member.id)
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
                             if !extractedText.isEmpty {
@@ -334,9 +355,33 @@ struct CaptureReceiptView: View {
             if !isPushed {
                 showTabBar = true
             }
+            if !hasAppliedDefaultMember {
+                hasAppliedDefaultMember = true
+                if let uuid = UUID(uuidString: defaultMemberID), members.contains(where: { $0.id == uuid }) {
+                    selectedMemberID = uuid
+                }
+            }
             if let image = capturedImage, formFields.isEmpty {
                 recognizeImage(image: image)
             }
+        }
+    }
+
+    private func memberChip(title: String, id: UUID?) -> some View {
+        Button {
+            selectedMemberID = id
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: id == nil ? "person.slash" : "person.fill")
+                    .font(.system(size: 12))
+                Text(title)
+                    .font(.system(size: 13))
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .background(selectedMemberID == id ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+            .foregroundColor(selectedMemberID == id ? .white : AppTheme.textPrimary)
+            .cornerRadius(8)
         }
     }
 
@@ -367,6 +412,7 @@ struct CaptureReceiptView: View {
 
         let receipt = Receipt(
             type: receiptType,
+            memberID: selectedMemberID,
             patientName: patientName,
             amount: amount,
             merchantName: merchantName,
