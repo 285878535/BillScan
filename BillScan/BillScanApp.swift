@@ -14,6 +14,8 @@ struct BillScanApp: App {
             Receipt.self,
             Category.self,
             Member.self,
+            MedicalCase.self,
+            MedicalVisit.self,
         ])
         let modelConfiguration = ModelConfiguration(schema: schema, isStoredInMemoryOnly: false)
 
@@ -38,10 +40,16 @@ private struct RootTabShell: View {
 
     var body: some View {
         TabView {
+            MedicalHomeView(showTabBar: $showTabBar)
+                .tabItem {
+                    Image(systemName: "cross.case.fill")
+                    Text("病历")
+                }
+
             ReceiptFolderView(showTabBar: $showTabBar)
                 .tabItem {
-                    Image(systemName: "folder.fill")
-                    Text("票夹")
+                    Image(systemName: "doc.text.magnifyingglass")
+                    Text("单据")
                 }
 
             SettingsView(showTabBar: $showTabBar)
@@ -51,6 +59,7 @@ private struct RootTabShell: View {
                 }
         }
         .background(AppTheme.bgPrimary.ignoresSafeArea())
+        .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
         .opacity(showTabBar ? 1 : 1)
         .enableInjection()
     }

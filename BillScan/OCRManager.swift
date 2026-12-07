@@ -17,42 +17,70 @@ class OCRManager: NSObject {
     static let shared = OCRManager()
 
     func recognizeText(from image: UIImage, completion: @escaping (String, ReceiptType, [String: String]) -> Void) {
-        guard ModelManager.shared.parsingModeIsCoze else {
-            performOCRRecognition(image: image, completion: completion)
+        if ModelManager.shared.parsingModeIsCoze {
+            // 📝 调试打印：扣子直接识图
+            print("\n=====================================")
+            print("🤖 扣子智能体识图中，Bot ID：\(ModelManager.shared.cozeBotID)")
+            print("=====================================\n")
+
+            CozeService.shared.parseReceipt(image: image) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let structuredText):
+                    // 📝 调试打印：扣子返回结果
+                    print("\n=====================================")
+                    print("📝 扣子返回结构化结果：")
+                    print("-------------------------------------")
+                    print(structuredText)
+                    print("=====================================\n")
+
+                    let (fullText, type, fields) = self.parseMultimodalResult(structuredText)
+                    completion(fullText, type, fields)
+                case .failure(let error):
+                    // 📝 调试打印：扣子失败，回退 OCR
+                    print("\n=====================================")
+                    print("⚠️ 扣子识别失败，回退系统 OCR：\(error.message)")
+                    print("=====================================\n")
+
+                    self.performOCRRecognition(image: image, skipCloudEnrichment: true, completion: completion)
+                }
+            }
             return
         }
 
-        // 📝 调试打印：扣子直接识图
-        print("\n=====================================")
-        print("🤖 扣子智能体识图中，Bot ID：\(ModelManager.shared.cozeBotID)")
-        print("=====================================\n")
+        if ModelManager.shared.parsingModeIsGeminiMultimodal {
+            print("\n=====================================")
+            print("🤖 Google Gemini 直接识图中，模型：\(ModelManager.shared.cloudModelID)")
+            print("=====================================\n")
 
-        CozeService.shared.parseReceipt(image: image) { [weak self] result in
-            guard let self else { return }
-            switch result {
-            case .success(let structuredText):
-                // 📝 调试打印：扣子返回结果
-                print("\n=====================================")
-                print("📝 扣子返回结构化结果：")
-                print("-------------------------------------")
-                print(structuredText)
-                print("=====================================\n")
+            LocalLLMService.shared.parseReceipt(image: image) { [weak self] result in
+                guard let self else { return }
+                switch result {
+                case .success(let structuredText):
+                    print("\n=====================================")
+                    print("📝 Google Gemini 返回结构化结果：")
+                    print("-------------------------------------")
+                    print(structuredText)
+                    print("=====================================\n")
 
-                let (fullText, type, fields) = self.parseMultimodalResult(structuredText)
-                completion(fullText, type, fields)
-            case .failure(let error):
-                // 📝 调试打印：扣子失败，回退 OCR
-                print("\n=====================================")
-                print("⚠️ 扣子识别失败，回退系统 OCR：\(error.message)")
-                print("=====================================\n")
+                    let (fullText, type, fields) = self.parseMultimodalResult(structuredText)
+                    completion(fullText, type, fields)
+                case .failure(let error):
+                    print("\n=====================================")
+                    print("⚠️ Google Gemini 识别失败，回退系统 OCR：\(error.message)")
+                    print("=====================================\n")
 
-                self.performOCRRecognition(image: image, completion: completion)
+                    self.performOCRRecognition(image: image, skipCloudEnrichment: true, completion: completion)
+                }
             }
+            return
         }
+
+        performOCRRecognition(image: image, completion: completion)
     }
 
     // 原有的OCR识别流程，提取为单独方法
-    private func performOCRRecognition(image: UIImage, completion: @escaping (String, ReceiptType, [String: String]) -> Void) {
+    private func performOCRRecognition(image: UIImage, skipCloudEnrichment: Bool = false, completion: @escaping (String, ReceiptType, [String: String]) -> Void) {
         guard let cgImage = image.cgImage else {
             completion("无法处理图片", .other, [:])
             return
@@ -80,7 +108,7 @@ class OCRManager: NSObject {
             print("=====================================\n")
 
             DispatchQueue.main.async {
-                self.enrichOCRResult(bestAttempt.text, blocks: bestAttempt.blocks, completion: completion)
+                self.enrichOCRResult(bestAttempt.text, blocks: bestAttempt.blocks, skipCloudEnrichment: skipCloudEnrichment, completion: completion)
             }
         }
     }
@@ -173,22 +201,23 @@ class OCRManager: NSObject {
         }
     }
 
-    private func enrichOCRResult(_ text: String, blocks: [TextBlock], completion: @escaping (String, ReceiptType, [String: String]) -> Void) {
+    private func enrichOCRResult(_ text: String, blocks: [TextBlock], skipCloudEnrichment: Bool = false, completion: @escaping (String, ReceiptType, [String: String]) -> Void) {
         self.parseText(text) { fullText, type, fields in
             var enhancedFields = fields
             let modelManager = ModelManager.shared
-            enhancedFields["解析模式"] = modelManager.parsingModeIsAI ? "云模型解析" : "OCR原文"
+            let shouldUseCloud = !skipCloudEnrichment && modelManager.parsingModeIsAI
+            enhancedFields["解析模式"] = shouldUseCloud ? "云模型解析" : "OCR原文"
             let lineHints = self.buildLineHints(from: blocks)
 
             // 📝 调试打印：解析模式
             print("\n=====================================")
             print("⚙️ 当前解析模式：\(modelManager.parsingModeLabel)")
             print("-------------------------------------")
-            print("模型是否可用：\(modelManager.parsingModeIsAI)")
+            print("模型是否可用：\(shouldUseCloud)")
             print("当前使用模型：\(modelManager.currentModelName)")
             print("=====================================\n")
 
-            guard modelManager.parsingModeIsAI else {
+            guard shouldUseCloud else {
                 // 📝 调试打印：OCR解析结果
                 print("\n=====================================")
                 print("📋 OCR解析完成，结果字段：")
@@ -700,6 +729,7 @@ class OCRManager: NSObject {
         var fields: [String: String] = [:]
         var type: ReceiptType = .other
         var medicalItems: [String] = []
+        var prescriptionLines: [String] = []
         var merchantValue: String?
         var nameValue: String?
         let lines = result.components(separatedBy: .newlines)
@@ -750,6 +780,14 @@ class OCRManager: NSObject {
             case "门诊号", "就诊号": fields["门诊号"] = value
             case "条码号", "票据号", "编号": fields["条码号"] = value
             case "时间", "日期", "就诊时间", "开票时间": fields["时间"] = value
+            case "单据类型":
+                fields["单据类型"] = MedicalDocType.infer(from: value).rawValue
+            case "医生", "医师", "主治医生", "送检医生":
+                fields["医生"] = value
+            case "医嘱", "用药建议", "注意事项":
+                fields["医嘱"] = value
+            case "处方药品", "药品", "用药":
+                prescriptionLines.append(value)
             case "临床诊断", "诊断": fields["临床诊断"] = value
             case "总金额", "金额", "合计", "总价": fields["总金额"] = value
             case "项目名", "检验项目": medicalItems.append(value) // 每个检验项目一行，聚合而不是互相覆盖
@@ -762,6 +800,13 @@ class OCRManager: NSObject {
             fields["项目数"] = "\(medicalItems.count)"
         }
 
+        if !prescriptionLines.isEmpty {
+            fields["处方药品详情"] = prescriptionLines.joined(separator: "\n")
+            if fields["单据类型"] == nil {
+                fields["单据类型"] = MedicalDocType.prescription.rawValue
+            }
+        }
+
         // 商家/姓名字段按票据类型只存一个键：医疗叫“医院”“病人姓名”，其他叫“商家名称”“姓名”
         if let merchantValue {
             fields[type == .medical ? "医院" : "商家名称"] = merchantValue
@@ -772,9 +817,31 @@ class OCRManager: NSObject {
 
         // 补充解析模式字段
         fields["解析模式"] = "多模态直接识图"
-        fields["模型版本"] = ModelManager.shared.currentModelName
+        let modelManager = ModelManager.shared
+        fields["模型版本"] = modelManager.parsingModeIsGeminiMultimodal && !modelManager.cloudModelID.isEmpty
+            ? modelManager.cloudModelID
+            : modelManager.currentModelName
 
         return (result, type, fields)
+    }
+
+    static func parsePrescriptions(from rawText: String?) -> [PrescriptionItem] {
+        guard let rawText, !rawText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            return []
+        }
+        return rawText
+            .components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .compactMap { line -> PrescriptionItem? in
+                let parts = line
+                    .components(separatedBy: "|")
+                    .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+                guard let name = parts.first, !name.isEmpty else { return nil }
+                let dosage = parts.count > 1 ? parts[1] : ""
+                let duration = parts.count > 2 ? parts[2] : ""
+                return PrescriptionItem(name: name, dosage: dosage, duration: duration)
+            }
     }
 
     private func cgImageOrientation(_ orientation: UIImage.Orientation) -> CGImagePropertyOrientation {

@@ -28,7 +28,7 @@ struct ProSubscriptionView: View {
                     }
                     
                     VStack(spacing: 8) {
-                        Text("开通 BillScan Pro")
+                        Text("开通高级会员")
                             .font(.system(size: 28, weight: .bold))
                             .foregroundColor(AppTheme.textPrimary)
                         
@@ -43,10 +43,10 @@ struct ProSubscriptionView: View {
                 // Features Grid
                 VStack(alignment: .leading, spacing: 20) {
                     FeatureRow(icon: "infinite", color: .blue, title: "无限次数扫描", subtitle: "突破每日扫描限制，随心记录")
-                    FeatureRow(icon: "icloud.fill", color: .cyan, title: "iCloud 云端同步", subtitle: "多设备数据实时同步，安全无忧")
-                    FeatureRow(icon: "doc.text.fill", color: .orange, title: "高清 PDF 导出", subtitle: "支持单张或批量导出，方便报销")
-                    FeatureRow(icon: "sparkles", color: .purple, title: "AI 智能分类", subtitle: "自动识别消费类型，生成专业报表")
-                    FeatureRow(icon: "lock.shield.fill", color: .green, title: "隐私应用锁", subtitle: "面容 ID/密码保护，隐私更安全")
+                    FeatureRow(icon: "icloud.fill", color: .cyan, title: "苹果云端同步", subtitle: "多设备数据实时同步，安全无忧")
+                    FeatureRow(icon: "doc.text.fill", color: .orange, title: "高清文档导出", subtitle: "支持单张或批量导出，方便留档报销")
+                    FeatureRow(icon: "sparkles", color: .purple, title: "智能分类整理", subtitle: "自动识别单据与病历，快速归档")
+                    FeatureRow(icon: "lock.shield.fill", color: .green, title: "隐私应用锁", subtitle: "面容识别/密码保护，隐私更安全")
                 }
                 .padding(.horizontal, 24)
                 

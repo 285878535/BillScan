@@ -4,8 +4,17 @@ import Combine
 enum CloudAPIProtocol: String, CaseIterable, Codable, Identifiable {
     case openAICompatible = "OpenAI 兼容"
     case anthropicCompatible = "Anthropic 兼容"
+    case googleGemini = "Google Gemini"
 
     var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .openAICompatible: return "通用接口"
+        case .anthropicCompatible: return "克劳德接口"
+        case .googleGemini: return "谷歌接口"
+        }
+    }
 }
 
 struct CloudModelProfile: Identifiable, Codable, Equatable {
@@ -109,6 +118,10 @@ final class ModelManager: ObservableObject {
         currentModelType == .customCloud && hasValidCloudConfiguration
     }
 
+    var parsingModeIsGeminiMultimodal: Bool {
+        parsingModeIsAI && activeCloudProfile?.apiProtocol == .googleGemini
+    }
+
     var hasValidCloudConfiguration: Bool {
         activeCloudProfile?.isComplete == true
     }
@@ -150,9 +163,12 @@ final class ModelManager: ObservableObject {
     var parsingModeLabel: String {
         switch currentModelType {
         case .system:
-            return "Vision OCR + 规则整理"
+            return "系统识别 + 规则整理"
         case .customCloud:
-            return hasValidCloudConfiguration ? "OCR + 云模型整理" : "云模型未配置，当前仍可用系统整理"
+            guard hasValidCloudConfiguration else {
+                return "云模型未配置，当前仍可用系统整理"
+            }
+            return activeCloudProfile?.apiProtocol == .googleGemini ? "谷歌模型直接识图" : "文字识别 + 云模型整理"
         case .coze:
             return hasValidCozeConfiguration ? "扣子智能体直接识图" : "扣子未配置，当前仍可用系统整理"
         }

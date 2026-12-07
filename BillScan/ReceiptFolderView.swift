@@ -1556,7 +1556,7 @@ struct ReceiptDetailView: View {
                     Image(systemName: "sparkles")
                         .font(.system(size: 12))
                         .foregroundColor(AppTheme.brandPrimary)
-                    Text("AI 摘要")
+                    Text("智能摘要")
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(AppTheme.textSecondary)
                     Spacer()
@@ -1587,7 +1587,7 @@ struct ReceiptDetailView: View {
                         Text("正在生成摘要...")
                     } else {
                         Image(systemName: "sparkles")
-                        Text("生成 AI 摘要")
+                        Text("生成智能摘要")
                     }
                 }
                 .font(.system(size: 14, weight: .medium))

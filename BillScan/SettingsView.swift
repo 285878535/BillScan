@@ -28,7 +28,7 @@ struct SettingsView: View {
                             }
                             
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(isPremium ? "Pro 会员" : "免费版用户")
+                                Text(isPremium ? "高级会员" : "免费版用户")
                                     .font(.system(size: 18, weight: .bold))
                                     .foregroundColor(AppTheme.textPrimary)
                                 
@@ -71,7 +71,7 @@ struct SettingsView: View {
                             Divider().padding(.leading, 56)
 
                             NavigationLink(destination: MemberManagementView()) {
-                                SettingRow(icon: "person.2.fill", iconColor: .teal, title: "成员管理")
+                                SettingRow(icon: "person.2.fill", iconColor: .teal, title: "就诊人档案")
                             }
 
                             Divider().padding(.leading, 56)
@@ -94,7 +94,7 @@ struct SettingsView: View {
                                     .foregroundColor(.blue)
                                     .frame(width: 24)
                                 
-                                Text("iCloud 同步")
+                                Text("云端同步")
                                     .font(.system(size: 16))
                                     .foregroundColor(AppTheme.textPrimary)
                                 
@@ -145,7 +145,7 @@ struct SettingsView: View {
                             Divider().padding(.leading, 56)
                             
                             NavigationLink(destination: AboutView()) {
-                                SettingRow(icon: "info.circle.fill", iconColor: .blue, title: "关于 BillScan")
+                                SettingRow(icon: "info.circle.fill", iconColor: .blue, title: "关于我们")
                             }
                         }
                         .modernCardStyle()
@@ -269,16 +269,14 @@ struct MemberManagementView: View {
     @Query(sort: \Member.createdAt) private var members: [Member]
     @Environment(\.modelContext) private var modelContext
     @AppStorage("defaultMemberID") private var defaultMemberID = ""
-    @State private var showAddAlert = false
-    @State private var newName = ""
-    @State private var renamingMember: Member?
-    @State private var renameText = ""
+    @State private var showEditorSheet = false
+    @State private var editingMember: Member?
 
     var body: some View {
         List {
             if members.isEmpty {
                 Section {
-                    Text("暂无成员。添加家庭成员后，识别票据时可以按人归档，票夹首页也可以按人查看。")
+                    Text("暂无就诊人。添加家庭成员和过敏史、慢性病等信息后，病历本与单据可按人归档管理。")
                         .font(.system(size: 14))
                         .foregroundColor(AppTheme.textSecondary)
                         .listRowBackground(Color.clear)
@@ -289,13 +287,34 @@ struct MemberManagementView: View {
                         HStack(spacing: 12) {
                             Image(systemName: "person.fill")
                                 .foregroundColor(AppTheme.brandPrimary)
-                                .frame(width: 30, height: 30)
+                                .frame(width: 32, height: 32)
                                 .background(AppTheme.brandPrimary.opacity(0.1))
                                 .clipShape(Circle())
 
-                            Text(member.name)
-                                .font(.system(size: 16, weight: .medium))
-                                .foregroundColor(AppTheme.textPrimary)
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 6) {
+                                    Text(member.name)
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundColor(AppTheme.textPrimary)
+
+                                    if !member.relation.isEmpty {
+                                        Text(member.relation)
+                                            .font(.system(size: 11, weight: .semibold))
+                                            .foregroundColor(AppTheme.textSecondary)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(AppTheme.bgSecondary)
+                                            .clipShape(Capsule())
+                                    }
+                                }
+
+                                if !member.allergies.isEmpty {
+                                    Text("过敏史：\(member.allergies)")
+                                        .font(.system(size: 12))
+                                        .foregroundColor(.red)
+                                        .lineLimit(1)
+                                }
+                            }
 
                             Spacer()
 
@@ -312,65 +331,47 @@ struct MemberManagementView: View {
                         .padding(.vertical, 4)
                         .contentShape(Rectangle())
                         .onTapGesture {
-                            UIImpactFeedbackGenerator(style: .light).impactOccurred()
-                            toggleDefault(member)
+                            editingMember = member
+                            showEditorSheet = true
                         }
                         .contextMenu {
                             Button {
-                                renameText = member.name
-                                renamingMember = member
+                                editingMember = member
+                                showEditorSheet = true
                             } label: {
-                                Label("重命名", systemImage: "pencil")
+                                Label("编辑档案", systemImage: "pencil")
+                            }
+                            Button {
+                                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                                toggleDefault(member)
+                            } label: {
+                                Label(member.id.uuidString == defaultMemberID ? "取消默认" : "设为默认就诊人", systemImage: "star")
                             }
                         }
                     }
                     .onDelete(perform: deleteMembers)
                 } header: {
-                    Text("成员")
+                    Text("就诊人")
                 } footer: {
-                    Text("轻点成员设为默认，再次轻点取消默认；识别票据时会默认选中默认成员。长按可重命名，左滑可删除。删除成员后，原票据变为未指定成员。")
+                    Text("轻点可编辑健康档案（关系、过敏史、慢病、医保卡号）；长按可设为默认就诊人；左滑可删除。")
                 }
             }
         }
-        .navigationTitle("成员管理")
+        .navigationTitle("就诊人档案")
         .toolbar {
             ToolbarItem(placement: .navigationBarTrailing) {
                 Button {
-                    newName = ""
-                    showAddAlert = true
+                    editingMember = nil
+                    showEditorSheet = true
                 } label: {
                     Image(systemName: "plus.circle.fill")
                         .font(.system(size: 20))
                 }
             }
         }
-        .alert("添加成员", isPresented: $showAddAlert) {
-            TextField("姓名", text: $newName)
-            Button("取消", role: .cancel) {}
-            Button("添加") { addMember() }
+        .sheet(isPresented: $showEditorSheet) {
+            MemberProfileEditorSheet(member: editingMember)
         }
-        .alert("重命名成员", isPresented: Binding(
-            get: { renamingMember != nil },
-            set: { if !$0 { renamingMember = nil } }
-        )) {
-            TextField("姓名", text: $renameText)
-            Button("取消", role: .cancel) { renamingMember = nil }
-            Button("保存") {
-                let name = renameText.trimmingCharacters(in: .whitespacesAndNewlines)
-                if let member = renamingMember, !name.isEmpty {
-                    member.name = name
-                    try? modelContext.save()
-                }
-                renamingMember = nil
-            }
-        }
-    }
-
-    private func addMember() {
-        let name = newName.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        modelContext.insert(Member(name: name))
-        try? modelContext.save()
     }
 
     private func toggleDefault(_ member: Member) {

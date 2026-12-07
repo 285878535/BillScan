@@ -1,4 +1,5 @@
 import Foundation
+import UIKit
 
 private struct OpenAIChatRequest: Encodable {
     struct Message: Encodable {
@@ -95,6 +96,105 @@ final class LocalLLMService {
                 }
             }
         }
+    }
+
+    private static let receiptImagePrompt = """
+    你是家庭医疗病历与票据整理助手。请仔细查看这张图片，提取真实存在的信息，输出简洁中文结构化结果。
+
+    要求：
+    1. 只输出图片中真实存在的信息，不要脑补。
+    2. 第一行输出“票据类型: 值”，值从 医疗/餐饮/购物/交通/其他 中选择。
+    3. 如果是医疗单据，第二行输出“单据类型: 值”，值从 门诊病历/处方药方/检验化验单/检查报告/收费发票/其他单据 中选择。
+    4. 优先输出：医院（非医疗用“商家名称”）、姓名、时间、总金额。
+    5. 如果是医疗单据，按实际内容补充：性别、年龄、科室、医生、门诊号、条码号、临床诊断、医嘱、检验项目。
+    6. 如果是处方或包含用药信息，每种药单独一行，格式为“处方药品: 药名 | 用法用量 | 疗程”（没有的项可留空）。
+    7. 每行一个字段，格式为“字段名: 值”，不要输出 markdown、代码块或任何解释。
+    8. 没有把握的字段不要输出。
+    """
+
+    /// Google Gemini 多模态直接识图，返回“字段名: 值”结构化文本，回调在主线程。
+    func parseReceipt(image: UIImage, completion: @escaping (Result<String, ServiceError>) -> Void) {
+        guard let profile = ModelManager.shared.activeCloudProfile,
+              profile.apiProtocol == .googleGemini,
+              profile.isComplete else {
+            DispatchQueue.main.async {
+                completion(.failure(ServiceError(message: "Google Gemini 未配置")))
+            }
+            return
+        }
+
+        guard let imageData = Self.compressedJPEG(from: image) else {
+            DispatchQueue.main.async {
+                completion(.failure(ServiceError(message: "图片编码失败")))
+            }
+            return
+        }
+
+        guard let url = URL(string: normalizedEndpoint(from: profile.trimmedBaseURL, protocolType: .googleGemini, modelID: profile.trimmedModelID)) else {
+            DispatchQueue.main.async {
+                completion(.failure(ServiceError(message: "URL 无效，请检查 API 地址")))
+            }
+            return
+        }
+
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 90
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.setValue(profile.trimmedAPIKey, forHTTPHeaderField: "x-goog-api-key")
+
+        let payload: [String: Any] = [
+            "contents": [
+                [
+                    "role": "user",
+                    "parts": [
+                        ["text": Self.receiptImagePrompt],
+                        [
+                            "inline_data": [
+                                "mime_type": "image/jpeg",
+                                "data": imageData.base64EncodedString()
+                            ]
+                        ]
+                    ]
+                ]
+            ],
+            "generationConfig": [
+                "temperature": 0.1
+            ]
+        ]
+        request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
+
+        URLSession.shared.dataTask(with: request) { data, response, error in
+            let finish: (Result<String, ServiceError>) -> Void = { result in
+                DispatchQueue.main.async {
+                    completion(result)
+                }
+            }
+
+            if let error {
+                finish(.failure(ServiceError(message: Self.describe(error: error))))
+                return
+            }
+
+            guard let httpResponse = response as? HTTPURLResponse, let data else {
+                finish(.failure(ServiceError(message: "没有拿到服务端响应")))
+                return
+            }
+
+            guard (200 ..< 300).contains(httpResponse.statusCode) else {
+                let detail = Self.extractErrorMessage(from: data) ?? HTTPURLResponse.localizedString(forStatusCode: httpResponse.statusCode)
+                finish(.failure(ServiceError(message: "HTTP \(httpResponse.statusCode): \(detail)")))
+                return
+            }
+
+            guard let content = Self.extractContent(from: data, apiProtocol: .googleGemini), !content.isEmpty else {
+                let fallback = String(data: data, encoding: .utf8)?.prefix(160) ?? ""
+                finish(.failure(ServiceError(message: "无法解析返回内容\(fallback.isEmpty ? "" : "：\(fallback)")")))
+                return
+            }
+
+            finish(.success(content))
+        }.resume()
     }
 
     func testConnection(profile: CloudModelProfile, completion: @escaping (Bool, String) -> Void) {
@@ -247,7 +347,8 @@ final class LocalLLMService {
         useLowercasedModelID: Bool,
         isConnectivityTest: Bool
     ) -> URLRequest? {
-        guard let url = URL(string: normalizedEndpoint(from: profile.trimmedBaseURL, protocolType: profile.apiProtocol)) else {
+        let modelID = useLowercasedModelID ? profile.trimmedModelID.lowercased() : profile.trimmedModelID
+        guard let url = URL(string: normalizedEndpoint(from: profile.trimmedBaseURL, protocolType: profile.apiProtocol, modelID: modelID)) else {
             return nil
         }
 
@@ -266,7 +367,7 @@ final class LocalLLMService {
                     .init(role: "user", content: prompt)
                 ]
             let body = OpenAIChatRequest(
-                model: useLowercasedModelID ? profile.trimmedModelID.lowercased() : profile.trimmedModelID,
+                model: modelID,
                 messages: messages,
                 temperature: 0.2,
                 max_tokens: isConnectivityTest ? 16 : nil
@@ -277,20 +378,41 @@ final class LocalLLMService {
             request.setValue(profile.trimmedAPIKey, forHTTPHeaderField: "x-api-key")
             request.setValue("2023-06-01", forHTTPHeaderField: "anthropic-version")
             let body = AnthropicMessageRequest(
-                model: profile.trimmedModelID,
+                model: modelID,
                 system: systemPrompt,
                 messages: [.init(role: "user", content: prompt)],
                 max_tokens: 800
             )
             request.httpBody = try? JSONEncoder().encode(body)
+
+        case .googleGemini:
+            request.setValue(profile.trimmedAPIKey, forHTTPHeaderField: "x-goog-api-key")
+            var payload: [String: Any] = [
+                "contents": [
+                    [
+                        "role": "user",
+                        "parts": [["text": prompt]]
+                    ]
+                ],
+                "generationConfig": [
+                    "temperature": 0.2
+                ]
+            ]
+            if !isConnectivityTest && !systemPrompt.isEmpty {
+                payload["systemInstruction"] = [
+                    "parts": [["text": systemPrompt]]
+                ]
+            }
+            request.httpBody = try? JSONSerialization.data(withJSONObject: payload)
         }
 
         return request
     }
 
-    private func normalizedEndpoint(from value: String, protocolType: CloudAPIProtocol) -> String {
+    private func normalizedEndpoint(from value: String, protocolType: CloudAPIProtocol, modelID: String = "") -> String {
         let raw = value.trimmingCharacters(in: .whitespacesAndNewlines)
-        let trimmed = raw.contains("://") ? raw : "https://\(raw)"
+        let withScheme = raw.contains("://") ? raw : "https://\(raw)"
+        let trimmed = withScheme.hasSuffix("/") ? String(withScheme.dropLast()) : withScheme
 
         switch protocolType {
         case .openAICompatible:
@@ -310,6 +432,19 @@ final class LocalLLMService {
                 return "\(trimmed)/messages"
             }
             return "\(trimmed)/v1/messages"
+
+        case .googleGemini:
+            if trimmed.contains(":generateContent") {
+                return trimmed
+            }
+            let normalizedModel = modelID.hasPrefix("models/") ? String(modelID.dropFirst("models/".count)) : modelID
+            if trimmed.hasSuffix("/models") {
+                return "\(trimmed)/\(normalizedModel):generateContent"
+            }
+            if trimmed.hasSuffix("/v1beta") || trimmed.hasSuffix("/v1") {
+                return "\(trimmed)/models/\(normalizedModel):generateContent"
+            }
+            return "\(trimmed)/v1beta/models/\(normalizedModel):generateContent"
         }
     }
 
@@ -357,7 +492,43 @@ final class LocalLLMService {
             let text = contents.compactMap { $0["text"] as? String }.joined(separator: "\n")
             let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
             return trimmed.isEmpty ? nil : trimmed
+
+        case .googleGemini:
+            guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  let candidates = object["candidates"] as? [[String: Any]],
+                  let firstCandidate = candidates.first,
+                  let content = firstCandidate["content"] as? [String: Any],
+                  let parts = content["parts"] as? [[String: Any]] else {
+                return nil
+            }
+
+            let answerTexts = parts
+                .filter { ($0["thought"] as? Bool) != true }
+                .compactMap { $0["text"] as? String }
+            let primary = answerTexts.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            if !primary.isEmpty {
+                return primary
+            }
+
+            let fallback = parts.compactMap { $0["text"] as? String }.joined().trimmingCharacters(in: .whitespacesAndNewlines)
+            return fallback.isEmpty ? nil : fallback
         }
+    }
+
+    private static func compressedJPEG(from image: UIImage) -> Data? {
+        let maxDimension: CGFloat = 1600
+        let longestSide = max(image.size.width, image.size.height)
+        guard longestSide > maxDimension else {
+            return image.jpegData(compressionQuality: 0.8)
+        }
+
+        let scale = maxDimension / longestSide
+        let targetSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        let resized = renderer.image { _ in
+            image.draw(in: CGRect(origin: .zero, size: targetSize))
+        }
+        return resized.jpegData(compressionQuality: 0.8)
     }
 
     private static func extractErrorMessage(from data: Data) -> String? {

@@ -95,10 +95,10 @@
 				};
 			};
 			buildConfigurationList = 98DC665C2FA0FC2200D5DA4F /* Build configuration list for PBXProject "BillScan" */;
-			developmentRegion = en;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
-				en,
+				"zh-Hans",
 				Base,
 			);
 			mainGroup = 98DC66582FA0FC2200D5DA4F;
@@ -277,7 +277,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(BUILD_DIR)/../../SourcePackages/checkouts/llama.swift/Sources/llama/include/**";
-				INFOPLIST_KEY_CFBundleDisplayName = BillScan;
+				INFOPLIST_KEY_CFBundleDisplayName = "家庭病历";
 				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads = YES;
 				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "用于拍摄票据和扫描文稿，识别发票、小票和检验单内容。";
@@ -323,7 +323,7 @@
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				HEADER_SEARCH_PATHS = "$(BUILD_DIR)/../../SourcePackages/checkouts/llama.swift/Sources/llama/include/**";
-				INFOPLIST_KEY_CFBundleDisplayName = BillScan;
+				INFOPLIST_KEY_CFBundleDisplayName = "家庭病历";
 				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsArbitraryLoads = YES;
 				INFOPLIST_KEY_NSAppTransportSecurity_NSAllowsLocalNetworking = YES;
 				INFOPLIST_KEY_NSCameraUsageDescription = "用于拍摄票据和扫描文稿，识别发票、小票和检验单内容。";

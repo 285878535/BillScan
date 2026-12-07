@@ -29,17 +29,35 @@ struct CaptureReceiptView: View {
     @State private var shouldAutoCropSelectedPhoto = false
     @Query(sort: \Category.createdAt) private var categories: [Category]
     @Query(sort: \Member.createdAt) private var members: [Member]
+    @Query(sort: \MedicalCase.updatedAt, order: .reverse) private var medicalCases: [MedicalCase]
+    @Query(sort: \MedicalVisit.visitDate, order: .reverse) private var medicalVisits: [MedicalVisit]
     @AppStorage("defaultMemberID") private var defaultMemberID = ""
     @State private var selectedMemberID: UUID?
+    @State private var selectedMedicalDocType: MedicalDocType = .labReport
+    @State private var selectedCaseID: UUID?
+    @State private var selectedVisitID: UUID?
+    @State private var shouldCreateNewCase = false
+    @State private var newCaseTitle = ""
+    @State private var parsedPrescriptions: [PrescriptionItem] = []
     @State private var hasAppliedDefaultMember = false
     @Binding var showTabBar: Bool
     
     var isPushed: Bool = false
 
-    init(showTabBar: Binding<Bool>, initialImage: UIImage? = nil, isPushed: Bool = false) {
+    init(
+        showTabBar: Binding<Bool>,
+        initialImage: UIImage? = nil,
+        isPushed: Bool = false,
+        initialMemberID: UUID? = nil,
+        initialCaseID: UUID? = nil,
+        initialVisitID: UUID? = nil
+    ) {
         self._showTabBar = showTabBar
         self._capturedImage = State(initialValue: initialImage)
         self.isPushed = isPushed
+        self._selectedMemberID = State(initialValue: initialMemberID)
+        self._selectedCaseID = State(initialValue: initialCaseID)
+        self._selectedVisitID = State(initialValue: initialVisitID)
     }
 
     var body: some View {
@@ -196,9 +214,40 @@ struct CaptureReceiptView: View {
                                     }
                                 }
 
+                                if receiptType == .medical {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("医疗单据类型")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundColor(AppTheme.textSecondary)
+
+                                        ScrollView(.horizontal, showsIndicators: false) {
+                                            HStack(spacing: 8) {
+                                                ForEach(MedicalDocType.allCases) { docType in
+                                                    Button {
+                                                        selectedMedicalDocType = docType
+                                                        formFields["单据类型"] = docType.rawValue
+                                                    } label: {
+                                                        HStack(spacing: 4) {
+                                                            Image(systemName: docType.iconName)
+                                                                .font(.system(size: 12))
+                                                            Text(docType.rawValue)
+                                                                .font(.system(size: 13))
+                                                        }
+                                                        .padding(.horizontal, 12)
+                                                        .padding(.vertical, 6)
+                                                        .background(selectedMedicalDocType == docType ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+                                                        .foregroundColor(selectedMedicalDocType == docType ? .white : AppTheme.textPrimary)
+                                                        .cornerRadius(8)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
                                 if !members.isEmpty {
                                     VStack(alignment: .leading, spacing: 8) {
-                                        Text("归属成员")
+                                        Text("就诊人 / 成员")
                                             .font(.system(size: 13, weight: .medium))
                                             .foregroundColor(AppTheme.textSecondary)
 
@@ -208,6 +257,43 @@ struct CaptureReceiptView: View {
                                                 ForEach(members) { member in
                                                     memberChip(title: member.name, id: member.id)
                                                 }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                if receiptType == .medical {
+                                    medicalFilingSection
+                                }
+
+                                if !parsedPrescriptions.isEmpty {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        Text("识别到的处方药品 (\(parsedPrescriptions.count))")
+                                            .font(.system(size: 13, weight: .medium))
+                                            .foregroundColor(AppTheme.textSecondary)
+
+                                        VStack(spacing: 6) {
+                                            ForEach(parsedPrescriptions) { drug in
+                                                HStack {
+                                                    VStack(alignment: .leading, spacing: 2) {
+                                                        Text(drug.name)
+                                                            .font(.system(size: 14, weight: .semibold))
+                                                            .foregroundColor(AppTheme.textPrimary)
+                                                        let sub = [drug.dosage, drug.duration].filter { !$0.isEmpty }.joined(separator: " · ")
+                                                        if !sub.isEmpty {
+                                                            Text(sub)
+                                                                .font(.system(size: 12))
+                                                                .foregroundColor(AppTheme.textSecondary)
+                                                        }
+                                                    }
+                                                    Spacer()
+                                                    Image(systemName: "pills.fill")
+                                                        .font(.system(size: 12))
+                                                        .foregroundColor(.teal)
+                                                }
+                                                .padding(10)
+                                                .background(AppTheme.bgSecondary)
+                                                .cornerRadius(8)
                                             }
                                         }
                                     }
@@ -225,7 +311,7 @@ struct CaptureReceiptView: View {
                                         .background(AppTheme.bgSecondary)
                                         .cornerRadius(AppTheme.radiusSm)
                                 } label: {
-                                    Text("查看 OCR 原文")
+                                    Text("查看识别原文")
                                         .font(.system(size: 14, weight: .medium))
                                         .foregroundColor(AppTheme.brandPrimary)
                                 }
@@ -255,6 +341,11 @@ struct CaptureReceiptView: View {
                             .foregroundColor(AppTheme.textPrimary)
                             .font(.system(size: 16, weight: .semibold))
                     }
+                }
+            } else {
+                ToolbarItem(placement: .navigationBarLeading) {
+                    Button("关闭") { dismiss() }
+                        .foregroundColor(AppTheme.textPrimary)
                 }
             }
         }
@@ -357,7 +448,9 @@ struct CaptureReceiptView: View {
             }
             if !hasAppliedDefaultMember {
                 hasAppliedDefaultMember = true
-                if let uuid = UUID(uuidString: defaultMemberID), members.contains(where: { $0.id == uuid }) {
+                if selectedMemberID == nil,
+                   let uuid = UUID(uuidString: defaultMemberID),
+                   members.contains(where: { $0.id == uuid }) {
                     selectedMemberID = uuid
                 }
             }
@@ -385,16 +478,164 @@ struct CaptureReceiptView: View {
         }
     }
 
+    private var filteredCasesForPicker: [MedicalCase] {
+        guard let selectedMemberID else { return medicalCases }
+        let matched = medicalCases.filter { $0.memberID == selectedMemberID }
+        return matched.isEmpty ? medicalCases : matched
+    }
+
+    private var filteredVisitsForPicker: [MedicalVisit] {
+        guard let selectedCaseID else { return [] }
+        return medicalVisits.filter { $0.caseID == selectedCaseID }
+    }
+
+    private var medicalFilingSection: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("归属病历本")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(AppTheme.textSecondary)
+
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        Button {
+                            selectedCaseID = nil
+                            selectedVisitID = nil
+                            shouldCreateNewCase = false
+                        } label: {
+                            Text("暂不归入")
+                                .font(.system(size: 13))
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 6)
+                                .background(selectedCaseID == nil && !shouldCreateNewCase ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+                                .foregroundColor(selectedCaseID == nil && !shouldCreateNewCase ? .white : AppTheme.textPrimary)
+                                .cornerRadius(8)
+                        }
+
+                        Button {
+                            selectedCaseID = nil
+                            selectedVisitID = nil
+                            shouldCreateNewCase = true
+                            if newCaseTitle.isEmpty {
+                                newCaseTitle = firstValue(for: ["临床诊断", "科室"]) ?? ""
+                            }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Image(systemName: "plus")
+                                    .font(.system(size: 11, weight: .bold))
+                                Text("新建病历本")
+                                    .font(.system(size: 13, weight: .medium))
+                            }
+                            .padding(.horizontal, 12)
+                            .padding(.vertical, 6)
+                            .background(shouldCreateNewCase ? AppTheme.brandPrimary : AppTheme.brandPrimary.opacity(0.1))
+                            .foregroundColor(shouldCreateNewCase ? .white : AppTheme.brandPrimary)
+                            .cornerRadius(8)
+                        }
+
+                        ForEach(filteredCasesForPicker) { item in
+                            Button {
+                                selectedCaseID = item.id
+                                shouldCreateNewCase = false
+                                if selectedVisitID != nil && !medicalVisits.contains(where: { $0.id == selectedVisitID && $0.caseID == item.id }) {
+                                    selectedVisitID = nil
+                                }
+                            } label: {
+                                Text(item.title)
+                                    .font(.system(size: 13))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(selectedCaseID == item.id ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+                                    .foregroundColor(selectedCaseID == item.id ? .white : AppTheme.textPrimary)
+                                    .cornerRadius(8)
+                            }
+                        }
+                    }
+                }
+
+                if shouldCreateNewCase {
+                    TextField("输入疾病/病历名称（如 过敏性鼻炎）", text: $newCaseTitle)
+                        .font(.system(size: 15))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 10)
+                        .background(AppTheme.bgSecondary)
+                        .cornerRadius(10)
+                }
+            }
+
+            if selectedCaseID != nil && !filteredVisitsForPicker.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Text("归属就诊记录")
+                        .font(.system(size: 13, weight: .medium))
+                        .foregroundColor(AppTheme.textSecondary)
+
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            Button {
+                                selectedVisitID = nil
+                            } label: {
+                                Text("新建本次就诊")
+                                    .font(.system(size: 13))
+                                    .padding(.horizontal, 12)
+                                    .padding(.vertical, 6)
+                                    .background(selectedVisitID == nil ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+                                    .foregroundColor(selectedVisitID == nil ? .white : AppTheme.textPrimary)
+                                    .cornerRadius(8)
+                            }
+
+                            ForEach(filteredVisitsForPicker) { visit in
+                                Button {
+                                    selectedVisitID = visit.id
+                                } label: {
+                                    let label = "\(visit.visitDate.formatted(.dateTime.month().day())) \(visit.hospital.isEmpty ? visit.visitType.rawValue : visit.hospital)"
+                                    Text(label)
+                                        .font(.system(size: 13))
+                                        .padding(.horizontal, 12)
+                                        .padding(.vertical, 6)
+                                        .background(selectedVisitID == visit.id ? AppTheme.brandPrimary : AppTheme.bgSecondary)
+                                        .foregroundColor(selectedVisitID == visit.id ? .white : AppTheme.textPrimary)
+                                        .cornerRadius(8)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private func recognizeImage(image: UIImage) {
         isRecognizing = true
         formFields.removeAll()
         extractedText = ""
+        parsedPrescriptions = []
 
         OCRManager.shared.recognizeText(from: image) { text, type, fields in
             isRecognizing = false
             extractedText = text
             receiptType = type
             formFields = fields
+
+            if let docRaw = fields["单据类型"], !docRaw.isEmpty {
+                selectedMedicalDocType = MedicalDocType.infer(from: docRaw)
+            } else if type == .medical {
+                selectedMedicalDocType = .labReport
+            }
+
+            parsedPrescriptions = OCRManager.parsePrescriptions(from: fields["处方药品详情"])
+
+            if selectedMemberID == nil,
+               let recognizedName = firstValue(for: ["病人姓名", "姓名"]),
+               let matchedMember = members.first(where: { $0.name == recognizedName }) {
+                selectedMemberID = matchedMember.id
+            }
+
+            if type == .medical && selectedCaseID == nil {
+                let suggested = firstValue(for: ["临床诊断", "科室"]) ?? ""
+                if !suggested.isEmpty {
+                    newCaseTitle = suggested
+                }
+            }
         }
     }
 
@@ -410,9 +651,58 @@ struct CaptureReceiptView: View {
         let patientName = firstValue(for: ["病人姓名", "姓名", "客户姓名", "乘客姓名"])
         let merchantName = firstValue(for: ["商家名称", "医疗机构", "医院", "医院名称", "机构名称", "门店名称", "商户名称"])
 
+        var finalCaseID: UUID? = nil
+        var finalVisitID: UUID? = nil
+
+        if receiptType == .medical {
+            var targetCase: MedicalCase?
+            if let selectedCaseID {
+                targetCase = medicalCases.first(where: { $0.id == selectedCaseID })
+            } else if shouldCreateNewCase {
+                let trimmedTitle = newCaseTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !trimmedTitle.isEmpty {
+                    let created = MedicalCase(memberID: selectedMemberID, title: trimmedTitle)
+                    modelContext.insert(created)
+                    targetCase = created
+                }
+            }
+
+            finalCaseID = targetCase?.id
+
+            if let selectedVisitID, let existingVisit = medicalVisits.first(where: { $0.id == selectedVisitID }) {
+                if !parsedPrescriptions.isEmpty {
+                    var merged = existingVisit.prescriptions
+                    for item in parsedPrescriptions where !merged.contains(where: { $0.name == item.name }) {
+                        merged.append(item)
+                    }
+                    existingVisit.prescriptions = merged
+                }
+                finalVisitID = existingVisit.id
+                finalCaseID = finalCaseID ?? existingVisit.caseID
+            } else if let targetCase {
+                let createdVisit = MedicalVisit(
+                    caseID: targetCase.id,
+                    memberID: selectedMemberID ?? targetCase.memberID,
+                    visitDate: Date(),
+                    hospital: merchantName ?? "",
+                    department: formFields["科室"] ?? "",
+                    doctorName: formFields["医生"] ?? "",
+                    diagnosis: formFields["临床诊断"] ?? "",
+                    advice: formFields["医嘱"] ?? "",
+                    prescriptions: parsedPrescriptions
+                )
+                modelContext.insert(createdVisit)
+                targetCase.updatedAt = Date()
+                finalVisitID = createdVisit.id
+            }
+        }
+
         let receipt = Receipt(
             type: receiptType,
             memberID: selectedMemberID,
+            caseID: finalCaseID,
+            visitID: finalVisitID,
+            medicalDocType: receiptType == .medical ? selectedMedicalDocType : nil,
             patientName: patientName,
             amount: amount,
             merchantName: merchantName,
