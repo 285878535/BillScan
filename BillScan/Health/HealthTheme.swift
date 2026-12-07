@@ -1,28 +1,28 @@
 import SwiftUI
 
 struct HealthStyle {
-    static let sage = Color(hex: "718F78")
-    static let ink = Color(hex: "1D2522")
-    static let muted = Color(hex: "7D837F")
-    static let background = Color(hex: "F6F7F8")
-    static let pale = Color(hex: "EBF2EC")
+    static let sage = Color(hex: "2563EB")
+    static let ink = Color(hex: "182235")
+    static let muted = Color(hex: "68758A")
+    static let background = Color(hex: "F7F9FC")
+    static let pale = Color(hex: "EEF4FF")
 }
 
 struct HealthPressStyle: ButtonStyle {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(configuration.isPressed ? 0.975 : 1)
-            .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 0.72), value: configuration.isPressed)
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.98 : 1)
+            .opacity(configuration.isPressed ? 0.78 : 1)
+            .animation(reduceMotion ? nil : .spring(response: 0.24, dampingFraction: 0.68), value: configuration.isPressed)
     }
 }
 
 extension View {
     func healthCard() -> some View {
         self.padding(20)
-            .background(.white, in: RoundedRectangle(cornerRadius: 24, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 24).strokeBorder(Color.black.opacity(0.035)))
-            .shadow(color: .black.opacity(0.025), radius: 12, y: 5)
+            .background(.white, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
+            .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(Color.black.opacity(0.035)))
     }
     func healthError(_ error: Binding<String?>) -> some View {
         alert("未能完成操作", isPresented: Binding(get: { error.wrappedValue != nil }, set: { if !$0 { error.wrappedValue = nil } })) {
@@ -41,7 +41,7 @@ struct HealthAction: View {
                 .font(.system(size: 17, weight: .semibold))
                 .frame(maxWidth: .infinity).padding(.vertical, 17)
                 .foregroundStyle(.white)
-                .background(HealthStyle.sage, in: RoundedRectangle(cornerRadius: 23))
+                .background(HealthStyle.sage, in: RoundedRectangle(cornerRadius: 14))
         }.buttonStyle(HealthPressStyle())
     }
 }

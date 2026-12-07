@@ -21,6 +21,7 @@ struct DocumentEditorView: View {
     @State private var medicines: [MedicationEntry] = []
     @State private var photoItems: [PhotosPickerItem] = []
     @State private var scan = false
+    @State private var showPhotos = false
     @State private var busy = false
     @State private var saving = false
     @State private var loaded = false
@@ -50,12 +51,18 @@ struct DocumentEditorView: View {
                             }
                         }
                     }
-                    HStack {
-                        Button { scan = true } label: { Label("拍照扫描", systemImage: "camera") }
-                            .disabled(!VNDocumentCameraViewController.isSupported || busy)
-                        Spacer()
-                        PhotosPicker(selection: $photoItems, maxSelectionCount: 12, matching: .images) { Label("相册上传", systemImage: "photo") }.disabled(busy)
-                    }.buttonStyle(.borderless)
+                    Menu {
+                        Button("拍照扫描", systemImage: "camera") { scan = true }
+                            .disabled(!VNDocumentCameraViewController.isSupported)
+                        Button("从相册选择", systemImage: "photo") { showPhotos = true }
+                    } label: {
+                        Label(images.isEmpty ? "添加图片" : "继续添加图片", systemImage: "plus")
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .padding(.vertical, 6)
+                            .contentShape(Rectangle())
+                    }
+                    .disabled(busy || saving)
+                    .photosPicker(isPresented: $showPhotos, selection: $photoItems, maxSelectionCount: 12, matching: .images)
                     if busy { HStack { ProgressView(); Text("正在本机识别…") } }
                     if !recognitionMessage.isEmpty { Text(recognitionMessage).font(.caption).foregroundStyle(.secondary) }
                 } header: { Text("原始资料") } footer: { Text("支持多页图片；识别只在本机完成。也可以直接手动填写。") }

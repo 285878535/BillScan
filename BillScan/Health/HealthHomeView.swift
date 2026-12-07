@@ -7,6 +7,15 @@ struct HealthRootView: View {
     @Query private var documents: [HealthDocument]
     @State private var openedDocument: HealthDocument?
     @State private var missingDocument = false
+    @State private var selectedTab = 0
+    @State private var add = false
+    @State private var reminderRefresh = 0
+    private var tabSelection: Binding<Int> {
+        Binding(get: { selectedTab }, set: { tab in
+            if tab == 1 { add = true }
+            else { selectedTab = tab }
+        })
+    }
     private func routeNotification() {
         guard let id = route.documentID else { return }
         if let document = documents.first(where: { $0.id == id }) { openedDocument = document }
@@ -14,12 +23,17 @@ struct HealthRootView: View {
         route.documentID = nil
     }
     var body: some View {
-        TabView {
-            NavigationStack { HealthHomeView() }
-                .tabItem { Label("档案", systemImage: "folder.fill") }
+        TabView(selection: tabSelection) {
+            NavigationStack { HealthHomeView(reminderRefresh: reminderRefresh) }
+                .tabItem { Label("首页", systemImage: "house") }.tag(0)
+            Color.clear
+                .tabItem { Label("扫描", systemImage: "plus.viewfinder") }.tag(1)
+                .accessibilityIdentifier("addHealthDocument")
             NavigationStack { HealthSettingsView() }
-                .tabItem { Label("我的", systemImage: "person") }
+                .tabItem { Label("设置", systemImage: "slider.horizontal.3") }.tag(2)
         }
+        .sensoryFeedback(.impact(weight: .light), trigger: add)
+        .sheet(isPresented: $add, onDismiss: { reminderRefresh += 1 }) { DocumentEditorView() }
         .tint(HealthStyle.sage)
         .preferredColorScheme(.light)
         .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
@@ -36,18 +50,16 @@ struct HealthRootView: View {
 }
 
 struct HealthHomeView: View {
+    var reminderRefresh = 0
     @Namespace private var cards
     @Environment(\.scenePhase) private var scenePhase
     @State private var nextReminderDate: Date?
     @State private var nextReminderDocument: HealthDocument?
-    @Environment(\.modelContext) private var context
     @Query(sort: \HealthEpisode.updatedAt, order: .reverse) private var episodes: [HealthEpisode]
     @State private var search = ""
     @State private var showSearch = false
-    @State private var add = false
-    @State private var create = false
-    @State private var name = ""
-    @State private var error: String?
+    @FocusState private var searchFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var filtered: [HealthEpisode] {
         episodes.filter { episode in
             search.isEmpty || episode.name.localizedCaseInsensitiveContains(search) ||
@@ -58,33 +70,25 @@ struct HealthHomeView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 HStack {
-                    VStack(alignment: .leading, spacing: 6) {
-                        Text("我的健康资料").font(.subheadline).foregroundStyle(HealthStyle.muted)
-                        Text("病症档案").font(.system(size: 32, weight: .bold))
-                        Text("把每次就诊，整理在一起").font(.subheadline).foregroundStyle(HealthStyle.muted)
-                    }
+                    Text("健康助手").font(.system(size: 28, weight: .bold))
                     Spacer()
-                    Button { withAnimation(.snappy) { showSearch.toggle() }; if !showSearch { search = "" } } label: {
-                        Image(systemName: "magnifyingglass").font(.title3).padding(12).background(.white, in: Circle())
-                    }.accessibilityLabel("搜索档案")
-                }.padding(.bottom, 6)
+                    Button {
+                        withAnimation(reduceMotion ? nil : .smooth(duration: 0.24)) {
+                            showSearch.toggle()
+                            if !showSearch { search = "" }
+                        }
+                        searchFocused = showSearch
+                    } label: {
+                        Image(systemName: showSearch ? "xmark" : "magnifyingglass")
+                            .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                            .font(.system(size: 18, weight: .medium)).frame(width: 44, height: 44)
+                    }.buttonStyle(HealthPressStyle()).accessibilityLabel(showSearch ? "关闭搜索" : "搜索档案")
+                }
                 if showSearch {
-                    TextField("搜索病症、药名或资料内容", text: $search).padding(14)
-                        .background(.white, in: RoundedRectangle(cornerRadius: 16))
-                }
-                if episodes.isEmpty {
-                    ContentUnavailableView {
-                        Label("收好第一份健康资料", systemImage: "folder.badge.plus")
-                    } description: {
-                        Text("按病症建立档案，拍照保存病历与药方。\n资料和识别内容保存在本机。")
-                    } actions: { Button("新建病症档案") { create = true }.buttonStyle(.bordered) }
-                    .padding(.vertical, 35)
-                } else if filtered.isEmpty {
-                    ContentUnavailableView.search(text: search)
-                }
-                ForEach(filtered) { episode in
-                    NavigationLink { EpisodeDetailView(episode: episode).modifier(HealthNavigationDestination(id: episode.id, namespace: cards)) } label: { episodeCard(episode).modifier(HealthNavigationSource(id: episode.id, namespace: cards)) }
-                        .buttonStyle(HealthPressStyle())
+                    TextField("搜索病症、药名或资料内容", text: $search)
+                        .focused($searchFocused).submitLabel(.search)
+                        .padding(14).background(HealthStyle.background, in: RoundedRectangle(cornerRadius: 12))
+                        .transition(.opacity.combined(with: .move(edge: .top)))
                 }
                 if let date = nextReminderDate, let document = nextReminderDocument {
                     NavigationLink { HealthDocumentDetailView(document: document) } label: {
@@ -96,24 +100,38 @@ struct HealthHomeView: View {
                         }.padding(16).background(.white, in: RoundedRectangle(cornerRadius: 19))
                     }.buttonStyle(HealthPressStyle())
                 }
-                if !episodes.isEmpty {
-                    Button { create = true } label: { Label("新建病症档案", systemImage: "folder.badge.plus").frame(maxWidth: .infinity).padding(14) }
+                HStack(alignment: .firstTextBaseline) {
+                    Text("最近记录").font(.subheadline.weight(.semibold))
+                    Spacer()
+                    Text("按病症整理").font(.caption).foregroundStyle(HealthStyle.muted)
+                }.padding(.top, 14)
+                if episodes.isEmpty {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("从一份病历或药方开始").font(.subheadline)
+                        Text("扫描、导入照片或手动记录，保存后在这里查找。")
+                            .font(.subheadline).foregroundStyle(HealthStyle.muted)
+                    }.padding(.vertical, 16)
+                } else if filtered.isEmpty {
+                    ContentUnavailableView.search(text: search)
+                }
+                LazyVStack(spacing: 0) {
+                    ForEach(filtered) { episode in
+                        NavigationLink {
+                            EpisodeDetailView(episode: episode)
+                                .modifier(HealthNavigationDestination(id: episode.id, namespace: cards))
+                        } label: {
+                            episodeCard(episode)
+                                .modifier(HealthNavigationSource(id: episode.id, namespace: cards))
+                        }.buttonStyle(HealthPressStyle())
+                        Divider()
+                    }
                 }
             }.padding(22)
         }
-        .background(HealthStyle.background).foregroundStyle(HealthStyle.ink)
+        .background(.white).foregroundStyle(HealthStyle.ink)
+        .scrollDismissesKeyboard(.interactively)
         .toolbar(.hidden, for: .navigationBar)
-        .safeAreaInset(edge: .bottom) {
-            HealthAction(title: "添加病历 / 药方") { add = true }.padding(.horizontal, 22).padding(.vertical, 12).background(HealthStyle.background.opacity(0.96))
-        }
-        .sheet(isPresented: $add) { DocumentEditorView() }
-        .alert("新建病症档案", isPresented: $create) {
-            TextField("例如：这次感冒", text: $name)
-            Button("取消", role: .cancel) { name = "" }
-            Button("创建") { createEpisode() }
-        } message: { Text("使用方便自己查找的名字，不必填写正式诊断。") }
-        .healthError($error)
-        .task { await refreshNextReminder() }
+        .task(id: reminderRefresh) { await refreshNextReminder() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { Task { await refreshNextReminder() } } }
     }
     private func refreshNextReminder() async {
@@ -129,32 +147,23 @@ struct HealthHomeView: View {
         nextReminderDocument = upcoming?.1
     }
     private func episodeCard(_ episode: HealthEpisode) -> some View {
-        HStack(alignment: .top, spacing: 18) {
-            Image(systemName: "folder").font(.system(size: 36, weight: .ultraLight))
-                .foregroundStyle(HealthStyle.sage).padding(.top, 4)
-            VStack(alignment: .leading, spacing: 10) {
-                HStack {
-                    Text(episode.name).font(.system(size: 21, weight: .semibold)).lineLimit(2)
-                    Spacer(minLength: 0)
-                    if !episode.archived { HealthBadge(text: "进行中") }
-                }
-                Text("\(HealthDate.short(episode.updatedAt))更新").font(.caption).foregroundStyle(HealthStyle.muted)
-                HStack(spacing: 10) {
-                    if let document = episode.documents.first { DocumentThumbnail(document: document, width: 27) }
-                    Text("\(episode.documents.filter { $0.kind == .record }.count) 份病历 · \(episode.documents.filter { $0.kind == .prescription }.count) 张药方")
-                        .font(.caption).foregroundStyle(HealthStyle.muted)
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.right").font(.caption).foregroundStyle(HealthStyle.muted)
-                }
+        HStack(spacing: 14) {
+            RoundedRectangle(cornerRadius: 2)
+                .fill(episode.archived ? HealthStyle.muted.opacity(0.25) : HealthStyle.sage)
+                .frame(width: 3, height: 28).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(episode.name).font(.system(size: 17, weight: .medium)).lineLimit(2)
+                Text("\(episode.documents.count) 份资料 · \(HealthDate.short(episode.updatedAt))")
+                    .font(.caption).foregroundStyle(HealthStyle.muted)
             }
-        }.frame(maxWidth: .infinity, alignment: .leading).healthCard()
+            Spacer(minLength: 8)
+            if episode.archived { Text("已归档").font(.caption).foregroundStyle(HealthStyle.muted) }
+            Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(HealthStyle.muted)
+        }.padding(.vertical, 18).frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
     }
-    private func createEpisode() {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return }
-        context.insert(HealthEpisode(name: trimmed))
-        do { try context.save(); name = "" } catch { context.rollback(); self.error = error.localizedDescription }
-    }
+
 }
 
 struct EpisodeDetailView: View {
@@ -162,6 +171,7 @@ struct EpisodeDetailView: View {
     @Environment(\.modelContext) private var context
     @Environment(\.dismiss) private var dismiss
     @Bindable var episode: HealthEpisode
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var filter = "全部"
     @State private var prescriptionFilter = "当前药方"
     @State private var add = false
@@ -213,7 +223,11 @@ struct EpisodeDetailView: View {
                     }
                 }
             }.padding(22)
-        }.background(HealthStyle.background).navigationBarTitleDisplayMode(.inline)
+        }
+        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: filter)
+        .animation(reduceMotion ? nil : .smooth(duration: 0.24), value: prescriptionFilter)
+        .sensoryFeedback(.selection, trigger: filter)
+        .background(HealthStyle.background).navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
         .toolbar {
             Menu {

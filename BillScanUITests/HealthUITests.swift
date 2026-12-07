@@ -5,7 +5,7 @@ final class HealthUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--health-demo"]
         app.launch()
-        XCTAssertTrue(app.staticTexts["病症档案"].waitForExistence(timeout: 15))
+        XCTAssertTrue(app.staticTexts["最近记录"].waitForExistence(timeout: 15))
         capture("01-病症档案")
         app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "这次感冒")).firstMatch.tap()
         XCTAssertTrue(app.buttons["添加资料"].waitForExistence(timeout: 5))
@@ -27,7 +27,7 @@ final class HealthUITests: XCTestCase {
         let app = XCUIApplication()
         app.launchArguments = ["--health-demo"]
         app.launch()
-        app.buttons["添加病历 / 药方"].tap()
+        app.tabBars.buttons["扫描"].tap()
         XCTAssertTrue(app.textFields["episodeName"].waitForExistence(timeout: 5))
         XCTAssertFalse(app.buttons["保存"].isEnabled)
         app.textFields["episodeName"].tap()
@@ -37,7 +37,7 @@ final class HealthUITests: XCTestCase {
         XCTAssertTrue(text.waitForExistence(timeout: 5))
         text.tap(); text.typeText("Manual medical record. Follow up in one week.")
         app.buttons["保存"].tap()
-        XCTAssertTrue(app.staticTexts["病症档案"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.staticTexts["最近记录"].waitForExistence(timeout: 5))
         let folder = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Follow up")).firstMatch
         XCTAssertTrue(folder.waitForExistence(timeout: 5))
         folder.tap()
