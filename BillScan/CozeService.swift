@@ -27,8 +27,8 @@ final class CozeService {
     6. 没有把握的字段不要输出。
     """
 
-    /// 识别票据图片，返回“字段名: 值”结构化文本。失败自动重试一次（对齐 speak 的做法）。
-    func parseReceipt(image: UIImage, completion: @escaping (Result<String, ServiceError>) -> Void) {
+    /// 识别票据或医疗资料图片，返回“字段名: 值”结构化文本。失败自动重试一次。
+    func parseReceipt(image: UIImage, prompt: String? = nil, completion: @escaping (Result<String, ServiceError>) -> Void) {
         let modelManager = ModelManager.shared
         guard modelManager.hasValidCozeConfiguration else {
             complete(completion, with: .failure(ServiceError(message: "扣子未配置")))
@@ -41,12 +41,13 @@ final class CozeService {
 
         let token = modelManager.cozeAPIToken.trimmingCharacters(in: .whitespacesAndNewlines)
         let botID = modelManager.cozeBotID.trimmingCharacters(in: .whitespacesAndNewlines)
+        let effectivePrompt = prompt ?? Self.receiptPrompt
 
         uploadFile(imageData, token: token) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let fileID):
-                self.chat(token: token, botID: botID, fileID: fileID, hasRetried: false, completion: completion)
+                self.chat(token: token, botID: botID, fileID: fileID, prompt: effectivePrompt, hasRetried: false, completion: completion)
             case .failure(let error):
                 self.complete(completion, with: .failure(error))
             }
@@ -80,13 +81,14 @@ final class CozeService {
         token: String,
         botID: String,
         fileID: String,
+        prompt: String,
         hasRetried: Bool,
         completion: @escaping (Result<String, ServiceError>) -> Void
     ) {
         // 多模态消息：content_type 为 object_string，content 是 JSON 编码后的字符串
         let objectItems: [[String: String]] = [
             ["type": "image", "file_id": fileID],
-            ["type": "text", "text": Self.receiptPrompt]
+            ["type": "text", "text": prompt]
         ]
         guard let objectData = try? JSONSerialization.data(withJSONObject: objectItems),
               let objectString = String(data: objectData, encoding: .utf8) else {
@@ -104,7 +106,7 @@ final class CozeService {
                 if hasRetried {
                     self.complete(completion, with: .failure(error))
                 } else {
-                    self.chat(token: token, botID: botID, fileID: fileID, hasRetried: true, completion: completion)
+                    self.chat(token: token, botID: botID, fileID: fileID, prompt: prompt, hasRetried: true, completion: completion)
                 }
             }
         }
@@ -242,19 +244,7 @@ final class CozeService {
 
     /// 长边压到 1600px 以内再转 JPEG，控制上传体积和识别耗时。
     private static func compressedJPEG(from image: UIImage) -> Data? {
-        let maxDimension: CGFloat = 1600
-        let longestSide = max(image.size.width, image.size.height)
-        guard longestSide > maxDimension else {
-            return image.jpegData(compressionQuality: 0.8)
-        }
-
-        let scale = maxDimension / longestSide
-        let targetSize = CGSize(width: image.size.width * scale, height: image.size.height * scale)
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
-        let resized = renderer.image { _ in
-            image.draw(in: CGRect(origin: .zero, size: targetSize))
-        }
-        return resized.jpegData(compressionQuality: 0.8)
+        HealthImageCache.compressedJPEG(from: image, maxDimension: 1600, quality: 0.8)
     }
 
     private func complete(_ completion: @escaping (Result<String, ServiceError>) -> Void, with result: Result<String, ServiceError>) {

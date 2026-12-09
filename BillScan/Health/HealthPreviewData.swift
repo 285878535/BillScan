@@ -5,9 +5,14 @@ import SwiftData
 /// Opt-in simulator fixture. Never writes sample health records into the user's database.
 enum HealthPreviewData {
     static func populate(_ context: ModelContext) throws {
-        let names = ["这次感冒", "胃部不适", "过敏复诊"]
-        for (index, name) in names.enumerated() {
-            let episode = HealthEpisode(name: name)
+        let selfMember = HealthMember(name: "我", relation: "本人", gender: "男", birthYear: 1995, allergies: "青霉素")
+        let momMember = HealthMember(name: "妈妈", relation: "母亲", gender: "女", birthYear: 1966, chronicConditions: "高血压")
+        context.insert(selfMember)
+        context.insert(momMember)
+
+        let names: [(String, HealthMember)] = [("这次感冒", selfMember), ("胃部不适", selfMember), ("血压复查", momMember)]
+        for (index, itemPair) in names.enumerated() {
+            let episode = HealthEpisode(name: itemPair.0, member: itemPair.1)
             episode.createdAt = Calendar.current.date(byAdding: .day, value: -index * 25 - 2, to: Date())!
             episode.updatedAt = episode.createdAt
             episode.archived = index > 0

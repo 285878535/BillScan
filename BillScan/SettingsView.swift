@@ -4,7 +4,7 @@ import SwiftData
 struct SettingsView: View {
     @Binding var showTabBar: Bool
     @AppStorage("isPremium") private var isPremium = false
-    @AppStorage("isCloudSyncEnabled") private var isCloudSyncEnabled = true
+    @ObservedObject private var cloudSync = CloudSyncManager.shared
     
     @State private var showProView = false
     
@@ -94,7 +94,7 @@ struct SettingsView: View {
                                 
                                 Spacer()
                                 
-                                Toggle("", isOn: $isCloudSyncEnabled)
+                                Toggle("", isOn: $cloudSync.isEnabled)
                                     .tint(AppTheme.brandPrimary)
                             }
                             .padding(AppTheme.spacingMD)

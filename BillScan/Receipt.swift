@@ -3,10 +3,10 @@ import SwiftData
 
 @Model
 class Category: Identifiable {
-    var id: UUID
-    var name: String
-    var iconName: String
-    var createdAt: Date
+    var id: UUID = UUID()
+    var name: String = ""
+    var iconName: String = "folder"
+    var createdAt: Date = Date()
 
     init(id: UUID = UUID(), name: String, iconName: String = "folder", createdAt: Date = Date()) {
         self.id = id
@@ -18,17 +18,17 @@ class Category: Identifiable {
 
 @Model
 class Receipt: Identifiable {
-    var id: UUID
-    var type: ReceiptType
+    var id: UUID = UUID()
+    var type: ReceiptType = ReceiptType.other
     var patientName: String?
     var amount: Double?
-    var date: Date
+    var date: Date = Date()
     var merchantName: String?
-    var category: String
-    var extractedText: String
+    var category: String = "其他"
+    var extractedText: String = ""
     var additionalFields: [String: String]?
-    var imageData: Data
-    var createdAt: Date
+    @Attribute(.externalStorage) var imageData: Data = Data()
+    var createdAt: Date = Date()
 
     init(
         id: UUID = UUID(),

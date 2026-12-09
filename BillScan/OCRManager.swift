@@ -16,35 +16,30 @@ private struct OCRAttempt {
 class OCRManager: NSObject {
     static let shared = OCRManager()
 
+    private func debugLog(_ message: @autoclosure () -> String) {
+        #if DEBUG
+        print(message())
+        #endif
+    }
+
     func recognizeText(from image: UIImage, completion: @escaping (String, ReceiptType, [String: String]) -> Void) {
         guard ModelManager.shared.parsingModeIsCoze else {
             performOCRRecognition(image: image, completion: completion)
             return
         }
 
-        // 📝 调试打印：扣子直接识图
-        print("\n=====================================")
-        print("🤖 扣子智能体识图中，Bot ID：\(ModelManager.shared.cozeBotID)")
-        print("=====================================\n")
+        debugLog("\n=====================================\n🤖 扣子智能体识图中，Bot ID：\(ModelManager.shared.cozeBotID)\n=====================================\n")
 
         CozeService.shared.parseReceipt(image: image) { [weak self] result in
             guard let self else { return }
             switch result {
             case .success(let structuredText):
-                // 📝 调试打印：扣子返回结果
-                print("\n=====================================")
-                print("📝 扣子返回结构化结果：")
-                print("-------------------------------------")
-                print(structuredText)
-                print("=====================================\n")
+                self.debugLog("\n=====================================\n📝 扣子返回结构化结果：\n-------------------------------------\n\(structuredText)\n=====================================\n")
 
                 let (fullText, type, fields) = self.parseMultimodalResult(structuredText)
                 completion(fullText, type, fields)
             case .failure(let error):
-                // 📝 调试打印：扣子失败，回退 OCR
-                print("\n=====================================")
-                print("⚠️ 扣子识别失败，回退系统 OCR：\(error.message)")
-                print("=====================================\n")
+                self.debugLog("\n=====================================\n⚠️ 扣子识别失败，回退系统 OCR：\(error.message)\n=====================================\n")
 
                 self.performOCRRecognition(image: image, completion: completion)
             }
@@ -72,12 +67,9 @@ class OCRManager: NSObject {
                 return
             }
 
-            // 📝 调试打印：OCR识别原始文本
-            print("\n=====================================")
-            print("🔍 OCR识别完成，原始文本：")
-            print("-------------------------------------")
-            print(bestAttempt.text)
-            print("=====================================\n")
+            #if DEBUG
+            print("\n=====================================\n🔍 OCR识别完成，原始文本：\n-------------------------------------\n\(bestAttempt.text)\n=====================================\n")
+            #endif
 
             DispatchQueue.main.async {
                 self.enrichOCRResult(bestAttempt.text, blocks: bestAttempt.blocks, completion: completion)
@@ -180,37 +172,22 @@ class OCRManager: NSObject {
             enhancedFields["解析模式"] = modelManager.parsingModeIsAI ? "云模型解析" : "OCR原文"
             let lineHints = self.buildLineHints(from: blocks)
 
-            // 📝 调试打印：解析模式
-            print("\n=====================================")
-            print("⚙️ 当前解析模式：\(modelManager.parsingModeLabel)")
-            print("-------------------------------------")
-            print("模型是否可用：\(modelManager.parsingModeIsAI)")
-            print("当前使用模型：\(modelManager.currentModelName)")
-            print("=====================================\n")
+            #if DEBUG
+            print("\n=====================================\n⚙️ 当前解析模式：\(modelManager.parsingModeLabel)\n模型是否可用：\(modelManager.parsingModeIsAI) / \(modelManager.currentModelName)\n=====================================\n")
+            #endif
 
             guard modelManager.parsingModeIsAI else {
-                // 📝 调试打印：OCR解析结果
-                print("\n=====================================")
-                print("📋 OCR解析完成，结果字段：")
-                print("-------------------------------------")
-                for (key, value) in enhancedFields {
-                    print("\(key): \(value)")
-                }
-                print("=====================================\n")
+                #if DEBUG
+                print("📋 OCR解析完成，字段数：\(enhancedFields.count)")
+                #endif
 
                 completion(fullText, type, enhancedFields)
                 return
             }
 
-            // 📝 调试打印：模型输入
-            print("\n=====================================")
-            print("🤖 调用云模型，输入文本：")
-            print("-------------------------------------")
-            print(text.prefix(500)) // 只打印前500字符，太长截断
-            if text.count > 500 {
-                print("...（共\(text.count)字符）")
-            }
-            print("=====================================\n")
+            #if DEBUG
+            print("🤖 调用云模型，输入字符数：\(text.count)")
+            #endif
 
             LocalLLMService.shared.summarizeOCRText(text, lineHints: lineHints) { [weak self] summary in
                 guard let self else { return }
@@ -218,14 +195,6 @@ class OCRManager: NSObject {
                 finalFields["模型版本"] = modelManager.cloudModelID.isEmpty ? modelManager.currentModelName : modelManager.cloudModelID
 
                 if let summary, !summary.isEmpty {
-                    // 📝 调试打印：模型原始输出
-                    print("\n=====================================")
-                    print("📝 大模型返回原始结果：")
-                    print("-------------------------------------")
-                    print(summary)
-                    print("=====================================\n")
-
-                    // 过滤幻觉内容
                     let cleanedSummary = self.cleanupModelOutput(summary)
                     finalFields["AI结构化文本"] = cleanedSummary
                     finalFields["AI解析状态"] = "云模型文本解析（基于 OCR）"
@@ -234,25 +203,14 @@ class OCRManager: NSObject {
                         current.isEmpty ? new : current
                     }
 
-                    // 📝 调试打印：模型解析结果
-                    print("\n=====================================")
-                    print("✅ 模型解析完成，最终字段：")
-                    print("-------------------------------------")
-                    for (key, value) in finalFields {
-                        print("\(key): \(value)")
-                    }
-                    print("=====================================\n")
+                    #if DEBUG
+                    print("✅ 模型解析完成，最终字段数：\(finalFields.count)")
+                    #endif
                 } else {
                     finalFields["解析模式"] = "OCR原文"
-
-                    // 📝 调试打印：模型调用失败，保留 OCR 原文
-                    print("\n=====================================")
+                    #if DEBUG
                     print("⚠️ 大模型调用失败，保留 OCR 原文")
-                    print("-------------------------------------")
-                    for (key, value) in finalFields {
-                        print("\(key): \(value)")
-                    }
-                    print("=====================================\n")
+                    #endif
                 }
                 completion(fullText, type, finalFields)
             }

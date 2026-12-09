@@ -32,7 +32,7 @@ final class HealthTests: XCTestCase {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         let schema = Schema([HealthEpisode.self, HealthDocument.self])
-        let configuration = ModelConfiguration(schema: schema, url: url)
+        let configuration = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
         var container: ModelContainer? = try ModelContainer(for: schema, configurations: configuration)
         let episodeID: UUID
         do {
@@ -51,9 +51,9 @@ final class HealthTests: XCTestCase {
         let context = ModelContext(reopened)
         let episodes = try context.fetch(FetchDescriptor<HealthEpisode>())
         XCTAssertEqual(episodes.first?.id, episodeID)
-        XCTAssertEqual(episodes.first?.documents.count, 1)
-        XCTAssertEqual(episodes.first?.documents.first?.images.first, Data([1,2,3,4]))
-        XCTAssertEqual(episodes.first?.documents.first?.medications.first?.frequency, 2)
+        XCTAssertEqual(episodes.first?.documentList.count, 1)
+        XCTAssertEqual(episodes.first?.documentList.first?.images.first, Data([1,2,3,4]))
+        XCTAssertEqual(episodes.first?.documentList.first?.medications.first?.frequency, 2)
         context.delete(try XCTUnwrap(episodes.first)); try context.save()
         XCTAssertEqual(try context.fetchCount(FetchDescriptor<HealthDocument>()), 0)
     }
@@ -80,7 +80,7 @@ extension HealthTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("legacy.store")
         let oldSchema = Schema([Receipt.self, Category.self])
-        var old: ModelContainer? = try ModelContainer(for: oldSchema, configurations: ModelConfiguration(schema: oldSchema, url: url))
+        var old: ModelContainer? = try ModelContainer(for: oldSchema, configurations: ModelConfiguration(schema: oldSchema, url: url, cloudKitDatabase: .none))
         do {
             let context = ModelContext(old!)
             context.insert(Receipt(type: .medical, category: "原有医疗资料", extractedText: "原有内容", imageData: Data([9,8,7])))
@@ -88,7 +88,7 @@ extension HealthTests {
         }
         old = nil
         let newSchema = Schema([Receipt.self, Category.self, HealthEpisode.self, HealthDocument.self])
-        let upgraded = try ModelContainer(for: newSchema, configurations: ModelConfiguration(schema: newSchema, url: url))
+        let upgraded = try ModelContainer(for: newSchema, configurations: ModelConfiguration(schema: newSchema, url: url, cloudKitDatabase: .none))
         let receipts = try ModelContext(upgraded).fetch(FetchDescriptor<Receipt>())
         XCTAssertEqual(receipts.count, 1)
         XCTAssertEqual(receipts.first?.extractedText, "原有内容")
@@ -126,6 +126,10 @@ extension HealthTests {
     }
     @MainActor func testCancellationKeepsOtherPrescriptions() async throws {
         let center = UNUserNotificationCenter.current()
+        let settings = await center.notificationSettings()
+        if settings.authorizationStatus != .authorized {
+            throw XCTSkip("当前测试环境未授予通知权限，跳过本地通知调度取消测试。")
+        }
         let first = UUID(), second = UUID()
         for id in [first, second] {
             let content = UNMutableNotificationContent(); content.title = "自动测试"
@@ -161,5 +165,62 @@ extension HealthTests {
         XCTAssertEqual(medicine.days, 90)
         let data = try JSONEncoder().encode(medicine)
         XCTAssertEqual(try JSONDecoder().decode(MedicationEntry.self, from: data).reminderThrough, through)
+    }
+
+    @MainActor func testFullCloudKitCompatibleSchemaOpensAndPersists() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("cloudkit_compat.store")
+        let schema = Schema([Receipt.self, Category.self, HealthMember.self, HealthEpisode.self, HealthDocument.self])
+        let config = ModelConfiguration(schema: schema, url: url, cloudKitDatabase: .none)
+        let container = try ModelContainer(for: schema, configurations: [config])
+        let context = ModelContext(container)
+
+        let member = HealthMember(name: "测试成员", relation: "本人", birthYear: 1992, allergies: "青霉素")
+        let episode = HealthEpisode(name: "过敏性鼻炎", member: member, category: .chronic)
+        let doc = HealthDocument(title: "门诊处方", kind: .prescription, episode: episode)
+        doc.institution = "协和医院"
+        doc.diagnosis = "过敏性鼻炎"
+        doc.medications = [MedicationEntry(name: "氯雷他定片", dose: "1片", frequency: 1, days: 7, confirmed: true)]
+        context.insert(member)
+        context.insert(episode)
+        context.insert(doc)
+        try context.save()
+
+        let summary = HealthSummaryExporter.episodeSummary(episode)
+        XCTAssertTrue(summary.contains("过敏性鼻炎"))
+        XCTAssertTrue(summary.contains("青霉素"))
+        XCTAssertTrue(summary.contains("氯雷他定片"))
+    }
+
+    func testCompressedJPEGRespectsMaxPixelDimension() throws {
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: 3200, height: 1600), format: format)
+        let sourceImage = renderer.image { ctx in
+            UIColor.white.setFill()
+            ctx.fill(CGRect(x: 0, y: 0, width: 3200, height: 1600))
+        }
+        let jpeg = try XCTUnwrap(HealthImageCache.compressedJPEG(from: sourceImage, maxDimension: 1600, quality: 0.8))
+        let decoded = try XCTUnwrap(UIImage(data: jpeg))
+        let maxSide = max(decoded.size.width * decoded.scale, decoded.size.height * decoded.scale)
+        XCTAssertLessThanOrEqual(maxSide, 1600)
+    }
+
+    func testCachedRegexFormattingAndDiagnosisTokens() {
+        let raw = "姓名: 张三 临床诊断: 1. 过敏性鼻炎 2. 鼻窦炎 医嘱: 定期复查"
+        let lines = MedicalFieldExtractor.formattedDisplayLines(from: raw)
+        XCTAssertGreaterThanOrEqual(lines.count, 3)
+        let tokens = MedicalFieldExtractor.diagnosisTokens(from: "1. 过敏性鼻炎 2、鼻窦炎")
+        XCTAssertEqual(tokens, ["过敏性鼻炎", "鼻窦炎"])
+    }
+
+    func testKeychainRoundTrip() {
+        let key = "test.keychain.\(UUID().uuidString)"
+        KeychainHelper.save("sk-secret-value-123", forKey: key)
+        XCTAssertEqual(KeychainHelper.load(forKey: key), "sk-secret-value-123")
+        KeychainHelper.delete(forKey: key)
+        XCTAssertNil(KeychainHelper.load(forKey: key))
     }
 }

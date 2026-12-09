@@ -4,8 +4,17 @@ import Combine
 enum CloudAPIProtocol: String, CaseIterable, Codable, Identifiable {
     case openAICompatible = "OpenAI 兼容"
     case anthropicCompatible = "Anthropic 兼容"
+    case googleGemini = "Google Gemini"
 
     var id: String { rawValue }
+
+    var displayName: String {
+        switch self {
+        case .openAICompatible: return "通用接口"
+        case .anthropicCompatible: return "克劳德接口"
+        case .googleGemini: return "谷歌接口"
+        }
+    }
 }
 
 struct CloudModelProfile: Identifiable, Codable, Equatable {
@@ -61,7 +70,7 @@ final class ModelManager: ObservableObject {
         didSet { UserDefaults.standard.set(activeCloudProfileID?.uuidString, forKey: activeCloudProfileKey) }
     }
     @Published var cozeAPIToken: String {
-        didSet { UserDefaults.standard.set(cozeAPIToken, forKey: cozeTokenKey) }
+        didSet { KeychainHelper.save(cozeAPIToken, forKey: cozeTokenKey) }
     }
     @Published var cozeBotID: String {
         didSet { UserDefaults.standard.set(cozeBotID, forKey: cozeBotIDKey) }
@@ -73,16 +82,49 @@ final class ModelManager: ObservableObject {
     private let cozeTokenKey = "CozeAPIToken"
     private let cozeBotIDKey = "CozeBotID"
 
+    private static func profileSecretKey(for id: UUID) -> String {
+        "CloudProfileAPIKey.\(id.uuidString)"
+    }
+
     private init() {
         let defaults = UserDefaults.standard
         let savedModel = defaults.string(forKey: selectedModelKey)
         currentModelName = ModelType(rawValue: savedModel ?? "")?.rawValue ?? ModelType.system.rawValue
-        cozeAPIToken = defaults.string(forKey: cozeTokenKey) ?? ""
+
+        // 优先从 Keychain 读取扣子令牌；兼容旧版本明文 UserDefaults 并自动迁移清除
+        if let keychainToken = KeychainHelper.load(forKey: cozeTokenKey), !keychainToken.isEmpty {
+            cozeAPIToken = keychainToken
+            if defaults.object(forKey: cozeTokenKey) != nil {
+                defaults.removeObject(forKey: cozeTokenKey)
+            }
+        } else if let legacyToken = defaults.string(forKey: cozeTokenKey), !legacyToken.isEmpty {
+            cozeAPIToken = legacyToken
+            KeychainHelper.save(legacyToken, forKey: cozeTokenKey)
+            defaults.removeObject(forKey: cozeTokenKey)
+        } else {
+            cozeAPIToken = ""
+        }
+
         cozeBotID = defaults.string(forKey: cozeBotIDKey) ?? ""
 
         if let data = defaults.data(forKey: cloudProfilesKey),
            let decoded = try? JSONDecoder().decode([CloudModelProfile].self, from: data) {
-            cloudProfiles = decoded
+            var migrated = false
+            cloudProfiles = decoded.map { profile in
+                var item = profile
+                let secretKey = Self.profileSecretKey(for: profile.id)
+                if let storedKey = KeychainHelper.load(forKey: secretKey), !storedKey.isEmpty {
+                    item.apiKey = storedKey
+                    if !profile.apiKey.isEmpty { migrated = true }
+                } else if !profile.apiKey.isEmpty {
+                    KeychainHelper.save(profile.apiKey, forKey: secretKey)
+                    migrated = true
+                }
+                return item
+            }
+            if migrated {
+                persistProfiles()
+            }
         } else {
             cloudProfiles = []
         }
@@ -107,6 +149,10 @@ final class ModelManager: ObservableObject {
 
     var parsingModeIsAI: Bool {
         currentModelType == .customCloud && hasValidCloudConfiguration
+    }
+
+    var parsingModeIsGeminiMultimodal: Bool {
+        parsingModeIsAI && activeCloudProfile?.apiProtocol == .googleGemini
     }
 
     var hasValidCloudConfiguration: Bool {
@@ -150,11 +196,14 @@ final class ModelManager: ObservableObject {
     var parsingModeLabel: String {
         switch currentModelType {
         case .system:
-            return "Vision OCR + 规则整理"
+            return "本机系统识别"
         case .customCloud:
-            return hasValidCloudConfiguration ? "OCR + 云模型整理" : "云模型未配置，当前仍可用系统整理"
+            guard hasValidCloudConfiguration else {
+                return "云模型未配置，当前使用本机识别"
+            }
+            return activeCloudProfile?.apiProtocol == .googleGemini ? "谷歌模型直接识图" : "文字识别 + 云模型整理"
         case .coze:
-            return hasValidCozeConfiguration ? "扣子智能体直接识图" : "扣子未配置，当前仍可用系统整理"
+            return hasValidCozeConfiguration ? "扣子智能体直接识图" : "扣子未配置，当前使用本机识别"
         }
     }
 
@@ -198,6 +247,7 @@ final class ModelManager: ObservableObject {
     }
 
     func deleteCloudProfile(_ id: UUID) {
+        KeychainHelper.delete(forKey: Self.profileSecretKey(for: id))
         cloudProfiles.removeAll { $0.id == id }
         if activeCloudProfileID == id {
             activeCloudProfileID = cloudProfiles.first?.id
@@ -208,7 +258,16 @@ final class ModelManager: ObservableObject {
     }
 
     private func persistProfiles() {
-        let data = try? JSONEncoder().encode(cloudProfiles)
+        // 仅将脱敏后的配置存入 UserDefaults，API Key 独立保存在 Keychain
+        var sanitized: [CloudModelProfile] = []
+        sanitized.reserveCapacity(cloudProfiles.count)
+        for profile in cloudProfiles {
+            KeychainHelper.save(profile.apiKey, forKey: Self.profileSecretKey(for: profile.id))
+            var copy = profile
+            copy.apiKey = ""
+            sanitized.append(copy)
+        }
+        let data = try? JSONEncoder().encode(sanitized)
         UserDefaults.standard.set(data, forKey: cloudProfilesKey)
     }
 }

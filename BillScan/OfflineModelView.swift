@@ -16,6 +16,9 @@ struct OfflineModelView: View {
     @State private var testingMessage = ""
     @State private var isTestingCoze = false
     @State private var cozeTestingMessage = ""
+    @State private var fetchedModels: [String] = []
+    @State private var isFetchingModels = false
+    @State private var fetchModelsMessage = ""
 
     var body: some View {
         ScrollView {
@@ -71,7 +74,7 @@ struct OfflineModelView: View {
                 HStack(spacing: 8) {
                     Text(profile.trimmedName)
                         .font(.system(size: 13, weight: .semibold))
-                    Text(profile.apiProtocol.rawValue)
+                    Text(profile.apiProtocol.displayName)
                         .font(.system(size: 12, weight: .medium))
                         .foregroundColor(AppTheme.brandPrimary)
                 }
@@ -97,7 +100,7 @@ struct OfflineModelView: View {
 
             engineOption(
                 title: "系统原生引擎",
-                subtitle: "使用 Vision OCR，再走内置规则整理。",
+                subtitle: "使用本机文字识别，不上传图片，离线可用。",
                 trailing: "内置",
                 selected: modelMgr.currentModelType == .system,
                 action: { modelMgr.selectModel(for: .system) }
@@ -105,7 +108,7 @@ struct OfflineModelView: View {
 
             engineOption(
                 title: "扣子智能体",
-                subtitle: "上传票据图片给扣子多模态智能体直接识别，识别失败自动回退系统 OCR。",
+                subtitle: "上传资料图片给扣子多模态智能体直接识别，失败时自动回退本机识别。",
                 trailing: modelMgr.hasValidCozeConfiguration ? "已配置" : "未配置",
                 selected: modelMgr.currentModelType == .coze,
                 action: { modelMgr.selectModel(for: .coze) }
@@ -113,7 +116,7 @@ struct OfflineModelView: View {
 
             engineOption(
                 title: "自定义云模型",
-                subtitle: "支持 OpenAI 兼容和 Anthropic 兼容协议，可保存多个模型配置。",
+                subtitle: "支持通用接口、克劳德接口和谷歌接口（直接看图识病历与药方），可保存多个配置。",
                 trailing: modelMgr.hasValidCloudConfiguration ? "已配置" : "未配置",
                 selected: modelMgr.currentModelType == .customCloud,
                 action: { modelMgr.selectModel(for: .customCloud) }
@@ -128,8 +131,8 @@ struct OfflineModelView: View {
                 .foregroundColor(AppTheme.textPrimary)
 
             VStack(alignment: .leading, spacing: 16) {
-                secureInputField(title: "API Token", text: $draftCozeToken, placeholder: "pat_...")
-                inputField(title: "Bot ID", text: $draftCozeBotID, placeholder: "智能体发布为 API 后的 Bot ID")
+                secureInputField(title: "访问令牌", text: $draftCozeToken, placeholder: "输入个人访问令牌")
+                inputField(title: "智能体编号", text: $draftCozeBotID, placeholder: "智能体发布为接口后的编号")
 
                 if !cozeTestingMessage.isEmpty {
                     Text(cozeTestingMessage)
@@ -167,7 +170,7 @@ struct OfflineModelView: View {
                     }
                 }
 
-                Text("在 coze.cn 创建票据识别智能体（模型需支持视觉理解），发布为 API 后填入 Bot ID；Token 用扣子的个人访问令牌。")
+                Text("在扣子官网创建医疗资料识别智能体（模型需支持视觉理解），发布为接口后填入智能体编号；访问令牌使用扣子个人访问令牌。")
                     .font(.system(size: 12))
                     .foregroundColor(AppTheme.textDisabled)
             }
@@ -205,7 +208,7 @@ struct OfflineModelView: View {
                 .foregroundColor(AppTheme.textPrimary)
 
             VStack(alignment: .leading, spacing: 16) {
-                inputField(title: "配置名称", text: $draftName, placeholder: "可选，比如：OpenAI 主账号")
+                inputField(title: "配置名称", text: $draftName, placeholder: "可选，例如：谷歌主力模型")
 
                 VStack(alignment: .leading, spacing: 8) {
                     Text("协议")
@@ -214,23 +217,30 @@ struct OfflineModelView: View {
 
                     Picker("协议", selection: $draftProtocol) {
                         ForEach(CloudAPIProtocol.allCases) { item in
-                            Text(item.rawValue).tag(item)
+                            Text(item.displayName).tag(item)
                         }
                     }
                     .pickerStyle(.segmented)
+                    .onChange(of: draftProtocol) { _, newValue in
+                        fetchedModels = []
+                        fetchModelsMessage = ""
+                        if newValue == .googleGemini && draftBaseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                            draftBaseURL = "https://generativelanguage.googleapis.com"
+                        }
+                    }
                 }
 
                 inputField(
-                    title: "API 地址",
+                    title: "接口地址",
                     text: $draftBaseURL,
-                    placeholder: draftProtocol == .openAICompatible ? "https://api.openai.com/v1" : "https://api.anthropic.com/v1"
+                    placeholder: baseURLPlaceholder
                 )
-                secureInputField(title: "API Key", text: $draftAPIKey, placeholder: draftProtocol == .openAICompatible ? "sk-..." : "sk-ant-...")
-                inputField(title: "模型名", text: $draftModelID, placeholder: draftProtocol == .openAICompatible ? "gpt-4.1-mini" : "claude-3-5-sonnet-latest")
+                secureInputField(title: "接口密钥", text: $draftAPIKey, placeholder: apiKeyPlaceholder)
+                modelSelectorField
 
                 VStack(alignment: .leading, spacing: 10) {
                     infoRow(title: "当前生效", value: effectiveProfileLabel)
-                    infoRow(title: "Key 状态", value: draftKeyStatus)
+                    infoRow(title: "密钥状态", value: draftKeyStatus)
                 }
 
                 if !testingMessage.isEmpty {
@@ -292,7 +302,7 @@ struct OfflineModelView: View {
                     .disabled(editingProfileID == nil)
                 }
 
-                Text(draftProtocol == .openAICompatible ? "OpenAI 兼容协议支持填 `/v1` 或完整 `/chat/completions`。" : "Anthropic 兼容协议支持填 `/v1` 或完整 `/messages`。")
+                Text(protocolHintText)
                     .font(.system(size: 12))
                     .foregroundColor(AppTheme.textDisabled)
             }
@@ -325,7 +335,7 @@ struct OfflineModelView: View {
                         }
                     }
 
-                    Text(profile.apiProtocol.rawValue)
+                    Text(profile.apiProtocol.displayName)
                         .font(.system(size: 13, weight: .medium))
                         .foregroundColor(AppTheme.brandPrimary)
 
@@ -402,6 +412,103 @@ struct OfflineModelView: View {
         .shadow(color: .black.opacity(0.04), radius: 8, x: 0, y: 2)
     }
 
+    private var modelSelectorField: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("模型名")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundColor(AppTheme.textSecondary)
+
+                Spacer()
+
+                Button(action: fetchModels) {
+                    HStack(spacing: 4) {
+                        if isFetchingModels {
+                            ProgressView()
+                                .scaleEffect(0.75)
+                                .tint(AppTheme.brandPrimary)
+                        } else {
+                            Image(systemName: "arrow.clockwise")
+                                .font(.system(size: 11, weight: .semibold))
+                        }
+                        Text(isFetchingModels ? "获取中" : "获取模型列表")
+                            .font(.system(size: 12, weight: .semibold))
+                    }
+                    .foregroundColor(AppTheme.brandPrimary)
+                }
+                .disabled(isFetchingModels)
+            }
+
+            HStack(spacing: 8) {
+                TextField(modelIDPlaceholder, text: $draftModelID)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .font(.system(size: 15))
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 12)
+                    .background(AppTheme.bgSecondary)
+                    .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+
+                if !fetchedModels.isEmpty {
+                    Menu {
+                        ForEach(fetchedModels, id: \.self) { model in
+                            Button {
+                                draftModelID = model
+                            } label: {
+                                if draftModelID == model {
+                                    Label(model, systemImage: "checkmark")
+                                } else {
+                                    Text(model)
+                                }
+                            }
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Text("选择")
+                                .font(.system(size: 14, weight: .semibold))
+                            Image(systemName: "chevron.down")
+                                .font(.system(size: 11, weight: .bold))
+                        }
+                        .foregroundColor(AppTheme.brandPrimary)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 12)
+                        .background(AppTheme.brandPrimary.opacity(0.1))
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
+                }
+            }
+
+            if !fetchModelsMessage.isEmpty {
+                Text(fetchModelsMessage)
+                    .font(.system(size: 12))
+                    .foregroundColor(fetchedModels.isEmpty ? .red : AppTheme.textSecondary)
+            }
+        }
+    }
+
+    private func fetchModels() {
+        isFetchingModels = true
+        fetchModelsMessage = ""
+        LocalLLMService.shared.fetchAvailableModels(
+            apiProtocol: draftProtocol,
+            baseURL: draftBaseURL,
+            apiKey: draftAPIKey
+        ) { result in
+            isFetchingModels = false
+            switch result {
+            case .success(let models):
+                fetchedModels = models
+                fetchModelsMessage = "已获取 \(models.count) 个模型，可点击右侧「选择」下拉选取，或直接手动输入。"
+                if draftModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, let first = models.first {
+                    draftModelID = first
+                }
+            case .failure(let error):
+                fetchedModels = []
+                fetchModelsMessage = error.message
+            }
+        }
+    }
+
     private func inputField(title: String, text: Binding<String>, placeholder: String) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             Text(title)
@@ -446,6 +553,50 @@ struct OfflineModelView: View {
                 .font(.system(size: 14, weight: .semibold))
                 .foregroundColor(AppTheme.textPrimary)
                 .multilineTextAlignment(.trailing)
+        }
+    }
+
+    private var baseURLPlaceholder: String {
+        switch draftProtocol {
+        case .openAICompatible:
+            return "https://api.openai.com/v1"
+        case .anthropicCompatible:
+            return "https://api.anthropic.com/v1"
+        case .googleGemini:
+            return "https://generativelanguage.googleapis.com"
+        }
+    }
+
+    private var apiKeyPlaceholder: String {
+        switch draftProtocol {
+        case .openAICompatible:
+            return "sk-..."
+        case .anthropicCompatible:
+            return "sk-ant-..."
+        case .googleGemini:
+            return "AIza..."
+        }
+    }
+
+    private var modelIDPlaceholder: String {
+        switch draftProtocol {
+        case .openAICompatible:
+            return "gpt-4.1-mini"
+        case .anthropicCompatible:
+            return "claude-3-5-sonnet-latest"
+        case .googleGemini:
+            return "gemini-3.5-flash-lite"
+        }
+    }
+
+    private var protocolHintText: String {
+        switch draftProtocol {
+        case .openAICompatible:
+            return "通用接口支持填写基础地址或完整对话路径。"
+        case .anthropicCompatible:
+            return "克劳德接口支持填写基础地址或完整消息路径。"
+        case .googleGemini:
+            return "谷歌接口支持直接看图识病历与药方，地址填官方或反代根地址，模型名可填 gemini-3.5-flash-lite / gemini-4-hydrogen。"
         }
     }
 
@@ -507,6 +658,8 @@ struct OfflineModelView: View {
         draftAPIKey = profile.trimmedAPIKey
         draftModelID = profile.trimmedModelID
         testingMessage = ""
+        fetchedModels = []
+        fetchModelsMessage = ""
     }
 
     private func saveConfiguration() {
@@ -538,6 +691,8 @@ struct OfflineModelView: View {
         draftAPIKey = ""
         draftModelID = ""
         testingMessage = ""
+        fetchedModels = []
+        fetchModelsMessage = ""
     }
 
     private func testConnection() {
