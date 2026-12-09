@@ -179,12 +179,67 @@ final class CloudSyncManager: ObservableObject {
         }
 
         if let error = event.error {
-            syncState = .failed(error.localizedDescription)
+            let formatted = Self.describeCloudKitError(error)
+            if formatted.isTransientInitialization {
+                syncState = .syncing
+            } else {
+                syncState = .failed(formatted.message)
+            }
         } else {
             let completedAt = event.endDate ?? Date()
             lastSyncDate = completedAt
             UserDefaults.standard.set(completedAt, forKey: Self.lastSyncDateKey)
             syncState = .succeeded(completedAt)
+        }
+    }
+
+    /// 展开 CloudKit 的 CKError.partialFailure，提取真实子错误并转换为可读中文说明。
+    nonisolated static func describeCloudKitError(_ error: Error) -> (message: String, isTransientInitialization: Bool) {
+        let nsError = error as NSError
+        if let ckError = error as? CKError {
+            if ckError.code == .partialFailure,
+               let partial = ckError.partialErrorsByItemID, !partial.isEmpty {
+                let subErrors = partial.values.compactMap { $0 as? CKError }
+                if !subErrors.isEmpty && subErrors.allSatisfy({
+                    $0.code == .zoneNotFound || $0.code == .changeTokenExpired || $0.code == .userDeletedZone
+                }) {
+                    return ("正在初始化 iCloud 云端空间…", true)
+                }
+                if let firstSub = subErrors.first {
+                    return (friendlyMessage(for: firstSub), false)
+                }
+                if let anySub = partial.values.first {
+                    return ("部分数据同步失败：\(anySub.localizedDescription)", false)
+                }
+            }
+            return (friendlyMessage(for: ckError), false)
+        }
+        if nsError.domain == CKErrorDomain {
+            return ("iCloud 同步错误（错误码 \(nsError.code)）：\(nsError.localizedDescription)", false)
+        }
+        return (error.localizedDescription, false)
+    }
+
+    private nonisolated static func friendlyMessage(for ckError: CKError) -> String {
+        switch ckError.code {
+        case .notAuthenticated:
+            return "未登录 iCloud 账号或未开启 iCloud 云盘，请前往系统设置检查。"
+        case .networkUnavailable, .networkFailure:
+            return "当前网络不可用，恢复网络后将自动重试同步。"
+        case .quotaExceeded:
+            return "你的 iCloud 存储空间已满，请清理空间或升级容量后再同步。"
+        case .limitExceeded:
+            return "单条记录体积超出 CloudKit 限制（常见于早期未压缩的多张大图），请重新保存或精简该条记录图片。"
+        case .permissionFailure, .badContainer, .missingEntitlement:
+            return "iCloud 容器权限未生效（错误码 \(ckError.code.rawValue)），请确认开发者账号已启用 CloudKit。"
+        case .serviceUnavailable, .requestRateLimited, .zoneBusy:
+            return "iCloud 服务暂时繁忙，稍后会自动重试。"
+        case .zoneNotFound:
+            return "云端同步空间尚未就绪，稍后会自动创建并重试。"
+        case .serverRejectedRequest:
+            return "云端拒绝了同步请求（错误码 \(ckError.code.rawValue)）：\(ckError.localizedDescription)"
+        default:
+            return "CloudKit 错误（code \(ckError.code.rawValue)）：\(ckError.localizedDescription)"
         }
     }
 }
@@ -222,8 +277,11 @@ struct CloudSyncSettingsView: View {
                         HStack {
                             Text("最近同步")
                             Spacer()
-                            Text(lastDate.formatted(date: .abbreviated, time: .shortened))
-                                .foregroundStyle(.secondary)
+                            Text(lastDate.formatted(
+                                Date.FormatStyle(locale: Locale(identifier: "zh_CN"))
+                                    .year().month().day().hour(.twoDigits(amPM: .omitted)).minute(.twoDigits)
+                            ))
+                            .foregroundStyle(.secondary)
                         }
                     }
 
@@ -276,6 +334,9 @@ struct CloudSyncSettingsView: View {
         .navigationTitle("iCloud 同步")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar(.hidden, for: .tabBar)
+        .safeAreaInset(edge: .bottom) {
+            Color.clear.frame(height: 16)
+        }
         .task {
             if syncManager.isEnabled {
                 await syncManager.refreshAccountStatus()
