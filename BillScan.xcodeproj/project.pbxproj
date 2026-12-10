@@ -416,6 +416,7 @@
 				DEVELOPMENT_TEAM = 268ZU2CHQ8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				ICLOUD_CONTAINER_ENVIRONMENT = Development;
 				INFOPLIST_FILE = "BillScan-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "健康档案";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
@@ -464,6 +465,7 @@
 				DEVELOPMENT_TEAM = 268ZU2CHQ8;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				ICLOUD_CONTAINER_ENVIRONMENT = Production;
 				INFOPLIST_FILE = "BillScan-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "健康档案";
 				INFOPLIST_KEY_ITSAppUsesNonExemptEncryption = NO;
